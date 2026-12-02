@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<rect width="512" height="512" fill="#000"/>
+<polygon points="256.0,160.2 339.0,303.9 173.0,303.9" fill="#e0222e" stroke="#1a0206" stroke-width="4.1" stroke-linejoin="round"/>
+<polygon points="256.0,71.7 415.6,163.8 256.0,160.2" fill="#f0505a" stroke="#1a0206" stroke-width="4.1" stroke-linejoin="round"/>
+<polygon points="256.0,71.7 96.4,163.8 256.0,160.2" fill="#c8141f" stroke="#1a0206" stroke-width="4.1" stroke-linejoin="round"/>
+<polygon points="256.0,160.2 339.0,303.9 415.6,163.8" fill="#ff6a72" stroke="#1a0206" stroke-width="4.1" stroke-linejoin="round"/>
+<polygon points="339.0,303.9 415.6,163.8 415.6,348.2" fill="#a30d17" stroke="#1a0206" stroke-width="4.1" stroke-linejoin="round"/>
+<polygon points="339.0,303.9 415.6,348.2 256.0,440.3" fill="#7d0810" stroke="#1a0206" stroke-width="4.1" stroke-linejoin="round"/>
+<polygon points="173.0,303.9 339.0,303.9 256.0,440.3" fill="#92091a" stroke="#1a0206" stroke-width="4.1" stroke-linejoin="round"/>
+<polygon points="173.0,303.9 256.0,440.3 96.4,348.2" fill="#640710" stroke="#1a0206" stroke-width="4.1" stroke-linejoin="round"/>
+<polygon points="173.0,303.9 96.4,348.2 96.4,163.8" fill="#8f0b16" stroke="#1a0206" stroke-width="4.1" stroke-linejoin="round"/>
+<polygon points="256.0,160.2 173.0,303.9 96.4,163.8" fill="#b2111c" stroke="#1a0206" stroke-width="4.1" stroke-linejoin="round"/>
+<text x="256.0" y="287.3" text-anchor="middle" font-family="Georgia,'DejaVu Serif',serif" font-weight="bold" font-size="70.0" fill="#fff" stroke="#3a0409" stroke-width="2.0" paint-order="stroke">20</text>
+</svg>
