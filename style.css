@@ -113,3 +113,16 @@ input[type=radio]{accent-color:var(--red2)}
 .toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:100;max-width:90vw;
   background:#2a0508;border:1px solid #ff4d5a;color:#fff;padding:12px 18px;border-radius:10px;box-shadow:0 4px 20px rgba(0,0,0,.6)}
 .toast.ok{background:#14210f;border-color:#59c45f}
+
+/* condições */
+.token .cd{position:absolute;inset:0;pointer-events:none}
+.cdot{position:absolute;width:36%;min-width:9px;aspect-ratio:1;border-radius:50%;transform:translate(-50%,-50%);
+  border:max(1.5px,.2cqw) solid #fff;box-shadow:0 0 0 1px #000,0 1px 4px rgba(0,0,0,.7)}
+.swatch{display:inline-block;width:14px;height:14px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #000;margin-right:8px;vertical-align:middle;flex:none}
+.side .btns .btn{text-align:left}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.cbtn{cursor:pointer;display:inline-flex;align-items:center;background:#0e0809;border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:.85em}
+.cbtn .swatch{margin-right:6px}
+.cbtn.on{border-color:var(--red2);background:#2a0508;font-weight:bold}
+.modal ul{margin:8px 0 12px;padding-left:20px}
+.modal li{margin-bottom:6px}
