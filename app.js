@@ -228,7 +228,14 @@ async function saveSheet(d, kind, oldKey) {
 }
 
 /* ============ Visualização de ficha ============ */
-function sheetView(d) {
+function adjuster(onChange) {
+  const amt = h("input", { type: "number", min: "1", value: "1", style: "max-width:90px" });
+  const go = sign => () => onChange(sign * (Math.abs(Number(amt.value)) || 1));
+  return h("div", { class: "row", style: "margin:4px 0 8px" },
+    h("button", { type: "button", class: "btn small", onclick: go(-1) }, "− Reduzir"), amt,
+    h("button", { type: "button", class: "btn small", onclick: go(1) }, "+ Aumentar"));
+}
+function sheetView(d, path) {
   const root = h("div", { class: "sheet" });
   root.append(h("div", { class: "shead" }, h("h2", {}, d.name || "(sem nome)"),
     h("div", { class: "muted" }, d.kind === "npc" ? "NPC" : "Jogador: " + (d.playerName || "—"))));
@@ -240,10 +247,17 @@ function sheetView(d) {
       const v = gp(d, f.k);
       switch (f.t) {
         case "hp": { const b = bar(), t = Number(d.hpTotal) || 0, c = Number(d.hpCurrent) || 0;
-          b.set(t ? c / t * 100 : 0, `${c} / ${t}`); box.append(row(f.l, b.el)); break; }
+          b.set(t ? c / t * 100 : 0, `${c} / ${t}`);
+          box.append(row(f.l, h("div", {}, b.el, path && adjuster(delta => {
+            let n = c + delta; n = t ? clampN(n, 0, t) : Math.max(0, n);
+            update(ref(db, path), { hpCurrent: n }).catch(e => toast("Erro: " + e.message));
+          })))); break; }
         case "attr": box.append(row(f.l, h("span", { class: "attr" }, v === undefined || v === "" ? "–" : String(v),
           h("b", { class: "bonus" }, fmtBonus(bonus(v)))))); break;
-        case "soul": { const b = bar(), n = clampN(Number(v) || 0, 0, 1000); b.set(n / 10, `${n} / 1000`); box.append(row(f.l, b.el)); break; }
+        case "soul": { const b = bar(), n = clampN(Number(v) || 0, 0, 1000); b.set(n / 10, `${n} / 1000`);
+          box.append(row(f.l, h("div", {}, b.el, path && adjuster(delta => {
+            update(ref(db, path + "/aspect"), { soul: clampN(n + delta, 0, 1000) }).catch(e => toast("Erro: " + e.message));
+          })))); break; }
         case "namedesc": { const o = v || {}; box.append(row(f.l, h("div", {}, h("b", {}, o.name || "—"), h("div", { class: "pre" }, o.desc || "")))); break; }
         case "list": { const items = arr(v);
           box.append(row(f.l, items.length ? items.map(it => h("div", { class: "item" }, h("b", {}, it.name || "—"), h("div", { class: "pre" }, it.desc || ""))) : "—")); break; }
@@ -314,14 +328,17 @@ function sheetPicker(mode) {
         ? h("div", { class: "btns" }, keys.map(k => h("button", { class: "btn", onclick: () => pick(kind, k, data[k]) }, data[k].name || k)))
         : h("div", { class: "muted" }, "Nenhuma ficha.")];
     };
-    box.replaceChildren(sec("Jogadores", players, "player"), sec("NPCs", npcs, "npc"));
+    box.replaceChildren(...sec("Jogadores", players, "player"), ...sec("NPCs", npcs, "npc"));
   };
   const pick = (kind, key, data) => {
     if (mode === "edit") {
       sheetForm({ kind, initial: data, oldKey: key, title: "Editar ficha: " + (data.name || key), submitLabel: "Salvar alterações", onCancel: () => sheetPicker("edit") });
     } else {
+      const path = (kind === "npc" ? "npcs/" : "sheets/") + key;
+      const view = h("div", {}, sheetView(data, path));
       screen(header(), h("div", { class: "page" }, h("div", { class: "actions", style: "margin-bottom:12px" },
-        h("button", { class: "btn", onclick: () => sheetPicker("view") }, "← Voltar")), sheetView(data)));
+        h("button", { class: "btn", onclick: () => sheetPicker("view") }, "← Voltar")), view));
+      listen(path, v => { if (v) view.replaceChildren(sheetView(v, path)); });
     }
   };
   screen(header(), h("div", { class: "page" }, h("h2", {}, mode === "edit" ? "Editar fichas" : "Olhar fichas"), box,
@@ -365,7 +382,7 @@ function playerSheet() {
   const box = h("div", {}, "Carregando…");
   screen(header(), h("div", { class: "page" }, h("div", { class: "actions", style: "margin-bottom:12px" },
     h("button", { class: "btn", onclick: () => playerMenu(me.name) }, "← Voltar")), box));
-  listen("sheets/" + me.key, v => box.replaceChildren(v ? sheetView(v) : "Ficha não encontrada."));
+  listen("sheets/" + me.key, v => box.replaceChildren(v ? sheetView(v, "sheets/" + me.key) : "Ficha não encontrada."));
 }
 function joinScreen() {
   const input = h("input", { type: "text", placeholder: "Nome da mesa", maxlength: "40" });
@@ -547,7 +564,7 @@ function tableScreen(tkey, tname, gm) {
   function closeModal() { if (modal) { modal.el.remove(); modal = null; } }
   subs.push(closeModal);
   function showSheet(kind, key) {
-    const live = () => { const d = (kind === "npc" ? caches.npcs : caches.sheets)[key]; return d ? sheetView(d) : h("div", {}, "Ficha não encontrada."); };
+    const live = () => { const d = (kind === "npc" ? caches.npcs : caches.sheets)[key]; return d ? sheetView(d, (kind === "npc" ? "npcs/" : "sheets/") + key) : h("div", {}, "Ficha não encontrada."); };
     const d = (kind === "npc" ? caches.npcs : caches.sheets)[key];
     openModal(d ? d.name : key, live(), live);
   }
