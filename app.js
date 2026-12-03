@@ -91,6 +91,7 @@ const SCHEMA = [
     { k: "eyes", l: "Olhos" }, { k: "skin", l: "Pele" }, { k: "hair", l: "Cabelo" },
     { k: "hpTotal", l: "HP total", t: "number", hideView: true },
     { k: "hpCurrent", l: "HP atual", t: "hp" },
+    { k: "sanity", l: "Sanidade (0 a 100)", t: "sanity" },
     { k: "motivation", l: "Motivação" }, { k: "socialClass", l: "Classe social" },
     { k: "personality", l: "Personalidade", t: "area", wide: true },
     { k: "lore", l: "Lore", t: "area", wide: true, rows: 8 }
@@ -121,7 +122,7 @@ const SCHEMA = [
 
 function emptySheet(kind) {
   return { kind, playerName: "", name: "", gender: "", age: "", height: "", weight: "", eyes: "", skin: "", hair: "",
-    hpTotal: "", hpCurrent: "", personality: "", lore: "", motivation: "", socialClass: "",
+    hpTotal: "", hpCurrent: "", sanity: 100, personality: "", lore: "", motivation: "", socialClass: "",
     attrs: {}, skills: {}, equipment: "", proficiencies: "",
     aspect: { trueName: "", rank: "", class: "", soul: 0, main: { name: "", desc: "" }, aspectRank: "",
       abilities: [], innate: { name: "", desc: "" }, legacy: [], flaw: { name: "", desc: "" } },
@@ -160,6 +161,13 @@ function formField(f, d, hooks) {
       const upd = () => { const t = Number(d.hpTotal) || 0, c = Number(d.hpCurrent) || 0; b.set(t ? c / t * 100 : 0, `${c} / ${t}`); };
       hooks.push(upd); upd();
       return h("div", {}, h("input", { type: "number", step: "any", value: val ?? "", oninput: on }), b.el);
+    }
+    case "sanity": {
+      if (val === undefined || val === null || val === "") sp(d, f.k, 100);
+      const b = bar();
+      const upd = () => { const n = clampN(Number(gp(d, f.k)) || 0, 0, 100); b.set(n, `${n} / 100`); };
+      hooks.push(upd); upd();
+      return h("div", {}, h("input", { type: "number", min: "0", max: "100", step: "1", value: gp(d, f.k), oninput: on }), b.el);
     }
     case "attr": {
       const box = h("div", { class: "bonusbox" });
@@ -251,6 +259,11 @@ function sheetView(d, path) {
           box.append(row(f.l, h("div", {}, b.el, path && adjuster(delta => {
             let n = c + delta; n = t ? clampN(n, 0, t) : Math.max(0, n);
             update(ref(db, path), { hpCurrent: n }).catch(e => toast("Erro: " + e.message));
+          })))); break; }
+        case "sanity": { const b = bar(), n = (v === undefined || v === null || v === "") ? 100 : clampN(Number(v) || 0, 0, 100);
+          b.set(n, `${n} / 100`);
+          box.append(row(f.l, h("div", {}, b.el, path && adjuster(delta => {
+            update(ref(db, path), { sanity: clampN(n + delta, 0, 100) }).catch(e => toast("Erro: " + e.message));
           })))); break; }
         case "attr": box.append(row(f.l, h("span", { class: "attr" }, v === undefined || v === "" ? "–" : String(v),
           h("b", { class: "bonus" }, fmtBonus(bonus(v)))))); break;
