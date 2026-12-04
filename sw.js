@@ -1,4 +1,4 @@
-const CACHE = "shadow-slave-v2";
+const CACHE = "shadow-slave-v3";
 const SHELL = ["./", "./index.html", "./style.css", "./app.js", "./firebase-config.js",
   "./manifest.webmanifest", "./icon.svg", "./icon-192.png", "./icon-512.png", "./title.png"];
 

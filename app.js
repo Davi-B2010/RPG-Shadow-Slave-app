@@ -93,6 +93,8 @@ const SCHEMA = [
     { k: "hpTotal", l: "HP total", t: "number", hideView: true },
     { k: "hpCurrent", l: "HP atual", t: "hp" },
     { k: "sanity", l: "Sanidade (0 a 100)", t: "sanity" },
+    { k: "essenceTotal", l: "Essência máxima", t: "number", hideView: true },
+    { k: "essenceCurrent", l: "Essência atual", t: "hp", tot: "essenceTotal" },
     { k: "motivation", l: "Motivação" }, { k: "socialClass", l: "Classe social" },
     { k: "personality", l: "Personalidade", t: "area", wide: true },
     { k: "lore", l: "Lore", t: "area", wide: true, rows: 8 }
@@ -123,7 +125,7 @@ const SCHEMA = [
 
 function emptySheet(kind) {
   return { kind, playerName: "", name: "", gender: "", age: "", height: "", weight: "", eyes: "", skin: "", hair: "",
-    hpTotal: "", hpCurrent: "", sanity: 100, personality: "", lore: "", motivation: "", socialClass: "",
+    hpTotal: "", hpCurrent: "", sanity: 100, essenceTotal: "", essenceCurrent: "", personality: "", lore: "", motivation: "", socialClass: "",
     attrs: {}, skills: {}, equipment: "", proficiencies: "",
     aspect: { trueName: "", rank: "", class: "", soul: 0, main: { name: "", desc: "" }, aspectRank: "",
       abilities: [], innate: { name: "", desc: "" }, legacy: [], flaw: { name: "", desc: "" } },
@@ -159,7 +161,8 @@ function formField(f, d, hooks) {
       return h("input", { type: "number", step: f.step || "any", value: val ?? "", oninput: on });
     case "hp": {
       const b = bar();
-      const upd = () => { const t = Number(d.hpTotal) || 0, c = Number(d.hpCurrent) || 0; b.set(t ? c / t * 100 : 0, `${c} / ${t}`); };
+      const tk = f.tot || "hpTotal";
+      const upd = () => { const t = Number(d[tk]) || 0, c = Number(gp(d, f.k)) || 0; b.set(t ? c / t * 100 : 0, `${c} / ${t}`); };
       hooks.push(upd); upd();
       return h("div", {}, h("input", { type: "number", step: "any", value: val ?? "", oninput: on }), b.el);
     }
@@ -191,6 +194,15 @@ function formField(f, d, hooks) {
         h("input", { type: "text", placeholder: "Nome", value: o.name || "", oninput: e => { o.name = e.target.value; } }),
         h("textarea", { rows: "3", placeholder: "Descrição", oninput: e => { o.desc = e.target.value; } }, o.desc || ""));
     }
+    case "image": {
+      const prev = h("img", { class: "cimg" + (okImg(val) ? "" : " hidden"), src: okImg(val) ? val : null, alt: "" });
+      const pick = h("input", { type: "file", accept: "image/*", onchange: async e => {
+        const fl = e.target.files[0]; if (!fl) return;
+        try { const u = await fileToDataUrl(fl, 600, 300000); sp(d, f.k, u); prev.setAttribute("src", u); prev.classList.remove("hidden"); }
+        catch (er) { toast("Imagem inválida."); }
+      } });
+      return h("div", {}, prev, pick);
+    }
     case "list": return listEditor(d, f.k, hooks);
     default:
       return h("input", { type: "text", value: val ?? "", oninput: on });
@@ -217,7 +229,12 @@ function sheetForm({ kind, initial, oldKey, title, submitLabel, onCancel }) {
     } catch (e) { err.textContent = "Erro ao salvar: " + e.message; btn.disabled = false; }
   } }, submitLabel);
   screen(header(), h("div", { class: "page" }, h("h2", {}, title), cards, err,
-    h("div", { class: "actions" }, btn, h("button", { type: "button", class: "btn", onclick: onCancel || masterMenu }, "Cancelar"))));
+    h("div", { class: "actions" }, btn, h("button", { type: "button", class: "btn", onclick: onCancel || masterMenu }, "Cancelar"),
+      oldKey && h("button", { type: "button", class: "btn danger", onclick: async () => {
+        if (!confirm(`Excluir a ficha de ${d.name || oldKey}? Isso não pode ser desfeito.`)) return;
+        try { await remove(ref(db, `${kind === "npc" ? "npcs" : "sheets"}/${oldKey}`)); toast("Ficha excluída.", true); masterMenu(); }
+        catch (e) { err.textContent = "Erro ao excluir: " + e.message; }
+      } }, "Excluir ficha"))));
 }
 
 async function saveSheet(d, kind, oldKey) {
@@ -240,14 +257,47 @@ async function saveSheet(d, kind, oldKey) {
 function adjuster(onChange) {
   const amt = h("input", { type: "number", min: "1", value: "1", style: "max-width:90px" });
   const go = sign => () => onChange(sign * (Math.abs(Number(amt.value)) || 1));
-  return h("div", { class: "row", style: "margin:4px 0 8px" },
+  return h("div", { class: "row noprint", style: "margin:4px 0 8px" },
     h("button", { type: "button", class: "btn small", onclick: go(-1) }, "− Reduzir"), amt,
     h("button", { type: "button", class: "btn small", onclick: go(1) }, "+ Aumentar"));
 }
-function sheetView(d, path) {
+function printSheet(d) {
+  const root = h("div", { id: "printroot" }, sheetView(d, null, true));
+  document.body.append(root); document.body.classList.add("print-mode");
+  const done = () => { document.body.classList.remove("print-mode"); root.remove(); window.removeEventListener("afterprint", done); };
+  window.addEventListener("afterprint", done);
+  setTimeout(() => window.print(), 80);
+}
+function restSheet(d, path, kind) {
+  const long = kind === "long";
+  const t = Number(d.hpTotal) || 0, c = Number(d.hpCurrent) || 0;
+  const s = (d.sanity === undefined || d.sanity === null || d.sanity === "") ? 100 : clampN(Number(d.sanity) || 0, 0, 100);
+  const hp = t ? Math.min(t, c + (long ? 70 : 50)) : c + (long ? 70 : 50);
+  const san = Math.min(100, Math.round(s + s * (long ? 0.7 : 0.5)));
+  update(ref(db, path), { hpCurrent: hp, sanity: san })
+    .then(() => toast(`Descanso ${long ? "longo" : "curto"}: vida ${c} → ${hp}, sanidade ${s} → ${san}`, true))
+    .catch(e => toast("Erro: " + e.message));
+}
+function soulMilestone(path, d) {
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  update(ref(db), { [path + "/aspect/soul"]: 0, ["alerts/" + id]: { name: d.name || "Personagem", t: Date.now() } })
+    .then(() => toast("1000 fragmentos de alma! O mestre foi avisado e a barra foi reiniciada.", true))
+    .catch(e => toast("Erro: " + e.message));
+}
+function sheetView(d, path, print) {
   const root = h("div", { class: "sheet" });
+  const tools = !print && h("div", { class: "actions noprint", style: "margin:8px 0 0" },
+    path && h("button", { type: "button", class: "btn small", onclick: () => { if (confirm("Descanso curto: +50 de vida e +50% da sanidade atual. Continuar?")) restSheet(d, path, "short"); } }, "Descanso curto"),
+    path && h("button", { type: "button", class: "btn small", onclick: () => { if (confirm("Descanso longo: +70 de vida e +70% da sanidade atual. Continuar?")) restSheet(d, path, "long"); } }, "Descanso longo"),
+    h("button", { type: "button", class: "btn small", onclick: () => printSheet(d) }, "Salvar em PDF"));
   root.append(h("div", { class: "shead" }, h("h2", {}, d.name || "(sem nome)"),
-    h("div", { class: "muted" }, d.kind === "npc" ? "NPC" : "Jogador: " + (d.playerName || "—"))));
+    h("div", { class: "muted" }, d.kind === "npc" ? "NPC" : "Jogador: " + (d.playerName || "—")), tools));
+  const act = CONDS.filter(c => d.conds && d.conds[c.id]);
+  root.append(h("section", { class: "card" }, h("h3", {}, "Condições"),
+    act.length ? h("div", { class: "chips" }, act.map(c => {
+      const lv = clampN(Math.round(Number(d.conds[c.id])) || 1, 1, 6), dr = d.dur && d.dur[c.id];
+      return h("span", { class: "cbtn on" }, swatch(condColor(c, d.conds[c.id])), c.n + (c.ex ? ` (nível ${lv})` : "") + (dr ? ` · ${dr} rod.` : ""));
+    })) : h("div", { class: "muted" }, "Nenhuma condição ativa.")));
   const row = (k, v) => h("div", { class: "vrow" }, h("div", { class: "k" }, k), h("div", { class: "v" }, v));
   for (const sec of SCHEMA) {
     const box = h("section", { class: "card" }, h("h3", {}, sec.title));
@@ -255,11 +305,12 @@ function sheetView(d, path) {
       if (f.hideView) continue;
       const v = gp(d, f.k);
       switch (f.t) {
-        case "hp": { const b = bar(), t = Number(d.hpTotal) || 0, c = Number(d.hpCurrent) || 0;
-          b.set(t ? c / t * 100 : 0, `${c} / ${t}`);
+        case "hp": { const tk = f.tot || "hpTotal", t = Number(d[tk]) || 0, c = Number(v) || 0;
+          if (f.tot && !t && !c) { box.append(row(f.l, "—")); break; }
+          const b = bar(); b.set(t ? c / t * 100 : 0, `${c} / ${t}`);
           box.append(row(f.l, h("div", {}, b.el, path && adjuster(delta => {
             let n = c + delta; n = t ? clampN(n, 0, t) : Math.max(0, n);
-            update(ref(db, path), { hpCurrent: n }).catch(e => toast("Erro: " + e.message));
+            update(ref(db, path), { [f.k]: n }).catch(e => toast("Erro: " + e.message));
           })))); break; }
         case "sanity": { const b = bar(), n = (v === undefined || v === null || v === "") ? 100 : clampN(Number(v) || 0, 0, 100);
           b.set(n, `${n} / 100`);
@@ -270,7 +321,9 @@ function sheetView(d, path) {
           h("b", { class: "bonus" }, fmtBonus(bonus(v)))))); break;
         case "soul": { const b = bar(), n = clampN(Number(v) || 0, 0, 1000); b.set(n / 10, `${n} / 1000`);
           box.append(row(f.l, h("div", {}, b.el, path && adjuster(delta => {
-            update(ref(db, path + "/aspect"), { soul: clampN(n + delta, 0, 1000) }).catch(e => toast("Erro: " + e.message));
+            const nv = n + delta;
+            if (nv >= 1000) soulMilestone(path, d);
+            else update(ref(db, path + "/aspect"), { soul: clampN(nv, 0, 1000) }).catch(e => toast("Erro: " + e.message));
           })))); break; }
         case "namedesc": { const o = v || {}; box.append(row(f.l, h("div", {}, h("b", {}, o.name || "—"), h("div", { class: "pre" }, o.desc || "")))); break; }
         case "list": { const items = arr(v);
@@ -283,6 +336,197 @@ function sheetView(d, path) {
     root.append(box);
   }
   return root;
+}
+
+/* ============ Avisos do mestre ============ */
+let alertsUnsub = null, alertsData = {}, alertsSeen = new Set(), alertsReady = false, alertBox = null;
+function startAlerts() {
+  if (alertsUnsub || !db) return;
+  alertsReady = false;
+  alertsUnsub = onValue(ref(db, "alerts"), s => {
+    alertsData = s.val() || {};
+    Object.keys(alertsData).forEach(id => {
+      if (!alertsSeen.has(id)) {
+        alertsSeen.add(id);
+        if (alertsReady) toast(`⚠ ${alertsData[id].name} chegou a 1000 fragmentos de alma!`, true);
+      }
+    });
+    alertsReady = true; renderAlerts();
+  }, () => {});
+}
+function stopAlerts() { if (alertsUnsub) alertsUnsub(); alertsUnsub = null; alertsData = {}; alertsSeen.clear(); }
+function renderAlerts() {
+  if (!alertBox) return;
+  const ids = Object.keys(alertsData).sort((a, b) => (alertsData[b].t || 0) - (alertsData[a].t || 0));
+  alertBox.replaceChildren(...(ids.length ? [h("section", { class: "card" }, h("h3", {}, "Avisos"),
+    ids.map(id => h("div", { class: "row", style: "margin-bottom:8px" },
+      h("div", { style: "flex:1" }, `⚠ ${alertsData[id].name} chegou a 1000 fragmentos de alma (barra reiniciada). `,
+        h("span", { class: "muted" }, new Date(alertsData[id].t || 0).toLocaleString("pt-BR"))),
+      h("button", { class: "btn small", onclick: () => remove(ref(db, "alerts/" + id)).catch(() => {}) }, "Dispensar"))))] : []));
+}
+
+/* ============ Mestre: menu, backup, bestiário, mesas salvas ============ */
+function masterMenu() {
+  me = { role: "master" }; sess.set(me); startAlerts();
+  alertBox = h("div"); renderAlerts();
+  screen(header(), h("div", { class: "page" }, h("h2", {}, "Painel do Mestre"), alertBox, h("div", { class: "menu" },
+    menuBtn("1 · Criar ficha de Player", () => sheetForm({ kind: "player", title: "Nova ficha de Player", submitLabel: "Criar ficha" })),
+    menuBtn("2 · Criar ficha de NPC", () => sheetForm({ kind: "npc", title: "Nova ficha de NPC", submitLabel: "Criar ficha" })),
+    menuBtn("3 · Criar mesa de jogo", createTableScreen),
+    menuBtn("4 · Editar fichas", () => sheetPicker("edit")),
+    menuBtn("5 · Olhar fichas", () => sheetPicker("view")),
+    menuBtn("6 · Bestiário", bestiaryMenu),
+    menuBtn("7 · Backup das fichas", backupScreen),
+    menuBtn("8 · Sair do modo Mestre", logout))));
+}
+function logout() { stopAlerts(); sess.clear(); loginScreen(); }
+
+function backupScreen() {
+  const st = h("div", { class: "muted", style: "margin-top:12px" });
+  const fileIn = h("input", { type: "file", accept: ".json,application/json", class: "hidden" });
+  const download = async () => {
+    try {
+      const [a, b, c] = await Promise.all(["sheets", "npcs", "bestiary"].map(p => get(ref(db, p))));
+      const data = { app: "shadow-slave-rpg", versao: 1, data: new Date().toISOString(), sheets: a.val() || {}, npcs: b.val() || {}, bestiary: c.val() || {} };
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: "application/json" }));
+      const el = h("a", { href: url, download: `backup-shadow-slave-${new Date().toISOString().slice(0, 10)}.json` });
+      document.body.append(el); el.click(); el.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+      st.textContent = `Backup baixado: ${Object.keys(data.sheets).length} fichas de jogador, ${Object.keys(data.npcs).length} NPCs e ${Object.keys(data.bestiary).length} criaturas.`;
+    } catch (e) { st.textContent = "Erro ao gerar o backup: " + e.message; }
+  };
+  fileIn.addEventListener("change", async () => {
+    const f = fileIn.files[0]; fileIn.value = ""; if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      if (!data || data.app !== "shadow-slave-rpg") throw new Error("arquivo de backup inválido.");
+      const up = {};
+      for (const sec of ["sheets", "npcs", "bestiary"]) for (const [k, v] of Object.entries(data[sec] || {})) if (/^[A-Za-z0-9_-]{1,80}$/.test(k)) up[`${sec}/${k}`] = v;
+      if (!confirm(`Restaurar ${Object.keys(up).length} itens do backup? Fichas com o mesmo nome serão substituídas.`)) return;
+      await update(ref(db), up);
+      st.textContent = `Backup restaurado (${Object.keys(up).length} itens).`;
+    } catch (e) { st.textContent = "Erro ao restaurar: " + e.message; }
+  });
+  screen(header(), h("div", { class: "page" }, h("h2", {}, "Backup das fichas"),
+    h("p", { class: "muted" }, "Baixe um arquivo com todas as fichas de jogadores, NPCs e o bestiário. Guarde-o em local seguro. Para voltar tudo, use “Restaurar backup”."),
+    h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: download }, "Baixar backup"),
+      h("button", { class: "btn", onclick: () => fileIn.click() }, "Restaurar backup"), fileIn,
+      h("button", { class: "btn", onclick: masterMenu }, "← Painel do Mestre")), st));
+}
+
+const CREATURE_SCHEMA = [
+  { title: "Criatura do Pesadelo", fields: [
+    { k: "image", l: "Imagem", t: "image" }, { k: "name", l: "Nome" }, { k: "class", l: "Classe" }, { k: "rank", l: "Ranque" },
+    { k: "desc", l: "Descrição", t: "area", rows: 6 },
+    { k: "hpTotal", l: "HP total", t: "number" }, { k: "hpCurrent", l: "HP atual", t: "hp" }] },
+  { title: "Poderes", fields: [{ k: "powers", l: "Poderes", t: "list" }] }
+];
+function bestiaryMenu() {
+  screen(header(), h("div", { class: "page" }, h("h2", {}, "Bestiário"), h("div", { class: "menu" },
+    menuBtn("Adicionar criatura do Pesadelo", () => creatureForm(null, null)),
+    menuBtn("Ver bestiário", () => bestiaryPicker("view")),
+    menuBtn("Editar bestiário", () => bestiaryPicker("edit")),
+    menuBtn("← Painel do Mestre", masterMenu))));
+}
+function creatureForm(initial, oldKey) {
+  const d = initial ? clone(initial) : { image: "", name: "", class: "", rank: "", desc: "", hpTotal: "", hpCurrent: "", powers: [] };
+  const hooks = [], err = h("div", { class: "err" });
+  const cards = CREATURE_SCHEMA.map(sec => h("section", { class: "card" }, h("h3", {}, sec.title),
+    sec.fields.map(f => h("div", { class: "field" }, h("label", {}, f.l), formField(f, d, hooks)))));
+  const save = h("button", { type: "button", class: "btn primary", onclick: async () => {
+    err.textContent = ""; const name = String(d.name || "").trim();
+    if (!name) { err.textContent = "Informe o nome da criatura."; return; }
+    const key = slug(name); save.disabled = true;
+    try {
+      if (key !== oldKey && (await get(ref(db, "bestiary/" + key))).exists()) { err.textContent = "Já existe uma criatura com esse nome."; save.disabled = false; return; }
+      d.name = name; await set(ref(db, "bestiary/" + key), clone(d));
+      if (oldKey && oldKey !== key) await remove(ref(db, "bestiary/" + oldKey));
+      toast("Criatura salva com sucesso!", true); bestiaryMenu();
+    } catch (e) { err.textContent = "Erro ao salvar: " + e.message; save.disabled = false; }
+  } }, oldKey ? "Salvar alterações" : "Adicionar ao bestiário");
+  screen(header(), h("div", { class: "page" }, h("h2", {}, oldKey ? "Editar criatura" : "Nova criatura do Pesadelo"), cards, err,
+    h("div", { class: "actions" }, save, h("button", { type: "button", class: "btn", onclick: () => (oldKey ? bestiaryPicker("edit") : bestiaryMenu()) }, "Cancelar"),
+      oldKey && h("button", { type: "button", class: "btn danger", onclick: async () => {
+        if (!confirm(`Excluir ${d.name} do bestiário? Isso não pode ser desfeito.`)) return;
+        try { await remove(ref(db, "bestiary/" + oldKey)); toast("Criatura excluída.", true); bestiaryMenu(); } catch (e) { err.textContent = "Erro: " + e.message; }
+      } }, "Excluir criatura"))));
+}
+function creatureView(d, path) {
+  const t = Number(d.hpTotal) || 0, c = Number(d.hpCurrent) || 0, b = bar(); b.set(t ? c / t * 100 : 0, `${c} / ${t}`);
+  const row = (k, v) => h("div", { class: "vrow" }, h("div", { class: "k" }, k), h("div", { class: "v" }, v));
+  const powers = arr(d.powers);
+  return h("div", { class: "sheet" },
+    h("div", { class: "shead" }, h("h2", {}, d.name || "(sem nome)"), h("div", { class: "muted" }, "Criatura do Pesadelo")),
+    h("section", { class: "card" },
+      okImg(d.image) && h("img", { class: "cimg", src: d.image, alt: d.name || "" }),
+      row("Classe", d.class || "—"), row("Ranque", d.rank || "—"),
+      row("Descrição", h("div", { class: "pre" }, d.desc || "—")),
+      row("HP", h("div", {}, b.el, path && adjuster(delta => {
+        let n = c + delta; n = t ? clampN(n, 0, t) : Math.max(0, n);
+        update(ref(db, path), { hpCurrent: n }).catch(e => toast("Erro: " + e.message));
+      })))),
+    h("section", { class: "card" }, h("h3", {}, "Poderes"),
+      powers.length ? powers.map(it => h("div", { class: "item" }, h("b", {}, it.name || "—"), h("div", { class: "pre" }, it.desc || ""))) : h("div", { class: "muted" }, "Nenhum poder.")));
+}
+function bestiaryPicker(mode) {
+  const box = h("div", { class: "picker" }, "Carregando…");
+  const pick = (key, d) => {
+    if (mode === "edit") { creatureForm(d, key); return; }
+    const path = "bestiary/" + key, view = h("div", {}, creatureView(d, path));
+    screen(header(), h("div", { class: "page" }, h("div", { class: "actions", style: "margin-bottom:12px" },
+      h("button", { class: "btn", onclick: () => bestiaryPicker("view") }, "← Voltar")), view));
+    listen(path, v => { if (v) view.replaceChildren(creatureView(v, path)); });
+  };
+  screen(header(), h("div", { class: "page" }, h("h2", {}, mode === "edit" ? "Editar bestiário" : "Ver bestiário"), box,
+    h("div", { class: "actions" }, h("button", { class: "btn", onclick: bestiaryMenu }, "← Bestiário"))));
+  listen("bestiary", v => {
+    const keys = Object.keys(v || {}).sort();
+    box.replaceChildren(keys.length ? h("div", { class: "btns" }, keys.map(k => h("button", { class: "btn", onclick: () => pick(k, v[k]) }, v[k].name || k)))
+      : h("div", { class: "muted" }, "Nenhuma criatura ainda."));
+  });
+}
+
+function createTableScreen() {
+  const input = h("input", { type: "text", placeholder: "Nome da mesa", maxlength: "40" });
+  const err = h("div", { class: "err" }), saved = h("div", { class: "btns" });
+  const startTable = async (key, name, isNew) => {
+    const up = { [`tables/${key}/meta/name`]: name, [`tables/${key}/meta/open`]: true, [`tableIndex/${key}`]: { name } };
+    if (isNew) up[`tables/${key}/meta/createdAt`] = Date.now();
+    await update(ref(db), up);
+    tableScreen(key, name, true);
+  };
+  const btn = h("button", { class: "btn primary", onclick: async () => {
+    const name = input.value.trim(); err.textContent = "";
+    if (!name) { err.textContent = "Digite o nome da mesa."; return; }
+    btn.disabled = true;
+    try {
+      const key = slug(name), m = await get(ref(db, `tables/${key}/meta`));
+      if (m.exists()) {
+        if (!confirm("Já existe uma mesa salva com esse nome. Deseja reabri-la?")) { btn.disabled = false; return; }
+        await startTable(key, m.val().name || name, false);
+      } else await startTable(key, name, true);
+    } catch (e) { err.textContent = "Erro: " + e.message; btn.disabled = false; }
+  } }, "Criar");
+  const del = async (key, name) => {
+    if (!confirm(`Excluir a mesa “${name}” com mapas, tokens e desenhos? Isso não pode ser desfeito.`)) return;
+    try {
+      const snap = await get(ref(db, `tables/${key}/tokens`));
+      const up = { [`tables/${key}`]: null, [`tableIndex/${key}`]: null, [`mapsMeta/${key}`]: null, [`mapsData/${key}`]: null, [`shows/${key}`]: null, [`notes/${key}`]: null };
+      Object.entries(snap.val() || {}).forEach(([id, t]) => { if (t && t.kind === "player") { const k = id.slice(2); up[`sheets/${k}/conds`] = null; up[`sheets/${k}/dur`] = null; } });
+      await update(ref(db), up);
+      toast("Mesa excluída.", true);
+    } catch (e) { err.textContent = "Erro: " + e.message; }
+  };
+  screen(header(), h("div", { class: "page" }, h("h2", {}, "Criar mesa de jogo"),
+    h("div", { class: "field" }, h("label", {}, "Nome da mesa (os jogadores usarão esse nome para entrar)"), input),
+    h("div", { class: "actions" }, btn, h("button", { class: "btn", onclick: masterMenu }, "Cancelar")), err,
+    h("h3", { style: "margin:22px 0 10px;color:#ff8a93" }, "Mesas salvas"), saved));
+  listen("tableIndex", v => {
+    const es = Object.entries(v || {}).sort((a, b) => String(a[1].name).localeCompare(String(b[1].name)));
+    saved.replaceChildren(...(es.length ? es.map(([k, t]) => h("div", { class: "row" },
+      h("button", { class: "btn", style: "flex:1;text-align:left", onclick: async () => { try { await startTable(k, t.name || k, false); } catch (e) { err.textContent = "Erro: " + e.message; } } }, "▶ " + (t.name || k)),
+      h("button", { class: "btn small danger", onclick: () => del(k, t.name || k) }, "Excluir")))
+      : [h("div", { class: "muted" }, "Nenhuma mesa salva ainda.")]));
+  });
 }
 
 /* ============ Telas gerais ============ */
@@ -334,18 +578,6 @@ function masterPasswordScreen() {
     h("button", { class: "btn", onclick: loginScreen }, "Voltar"), err));
   input.focus();
 }
-function masterMenu() {
-  me = { role: "master" }; sess.set(me);
-  screen(header(), h("div", { class: "page" }, h("h2", {}, "Painel do Mestre"), h("div", { class: "menu" },
-    menuBtn("1 · Criar ficha de Player", () => sheetForm({ kind: "player", title: "Nova ficha de Player", submitLabel: "Criar ficha" })),
-    menuBtn("2 · Criar ficha de NPC", () => sheetForm({ kind: "npc", title: "Nova ficha de NPC", submitLabel: "Criar ficha" })),
-    menuBtn("3 · Criar mesa de jogo", createTableScreen),
-    menuBtn("4 · Editar fichas", () => sheetPicker("edit")),
-    menuBtn("5 · Olhar fichas", () => sheetPicker("view")),
-    menuBtn("6 · Sair do modo Mestre", logout))));
-}
-function logout() { sess.clear(); loginScreen(); }
-
 function sheetPicker(mode) {
   const box = h("div", { class: "picker" }, h("div", { class: "muted" }, "Carregando…"));
   let players = null, npcs = null;
@@ -376,29 +608,6 @@ function sheetPicker(mode) {
   listen("npcs", v => { npcs = v || {}; draw(); });
 }
 
-function createTableScreen() {
-  const input = h("input", { type: "text", placeholder: "Nome da mesa", maxlength: "40" });
-  const err = h("div", { class: "err" });
-  const btn = h("button", { class: "btn primary", onclick: async () => {
-    const name = input.value.trim(); err.textContent = "";
-    if (!name) { err.textContent = "Digite o nome da mesa."; return; }
-    btn.disabled = true;
-    try {
-      const key = slug(name), m = await get(ref(db, `tables/${key}/meta`));
-      if (m.exists()) {
-        if (!confirm("Já existe uma mesa com esse nome. Deseja reabri-la?")) { btn.disabled = false; return; }
-        tableScreen(key, m.val().name, true);
-      } else {
-        await set(ref(db, `tables/${key}/meta`), { name, createdAt: Date.now() });
-        tableScreen(key, name, true);
-      }
-    } catch (e) { err.textContent = "Erro: " + e.message; btn.disabled = false; }
-  } }, "Criar");
-  screen(header(), h("div", { class: "page" }, h("h2", {}, "Criar mesa de jogo"),
-    h("div", { class: "field" }, h("label", {}, "Nome da mesa (os jogadores usarão esse nome para entrar)"), input),
-    h("div", { class: "actions" }, btn, h("button", { class: "btn", onclick: masterMenu }, "Cancelar")), err));
-}
-
 /* ============ Jogador ============ */
 function playerMenu(name) {
   me = { role: "player", key: slug(name), name }; sess.set(me);
@@ -422,6 +631,7 @@ function joinScreen() {
     try {
       const key = slug(name), m = await get(ref(db, `tables/${key}/meta`));
       if (!m.exists()) { err.textContent = "Não existe uma mesa com esse nome."; return; }
+      if (m.val().open === false) { err.textContent = "Essa mesa está fechada. Peça ao mestre para abri-la."; return; }
       tableScreen(key, m.val().name, false);
     } catch (e) { err.textContent = "Erro de conexão: " + e.message; }
   };
@@ -474,7 +684,7 @@ function ink(hex) {
   const n = parseInt(hex.slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
   return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? "#111" : "#fff";
 }
-function fileToDataUrl(file, maxDim = 1600) {
+function fileToDataUrl(file, maxDim = 1600, maxLen = 3000000) {
   return new Promise((res, rej) => {
     const url = URL.createObjectURL(file), im = new Image();
     im.onload = () => {
@@ -483,7 +693,7 @@ function fileToDataUrl(file, maxDim = 1600) {
       c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k);
       const x = c.getContext("2d"); x.fillStyle = "#000"; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
       let q = 0.82, s = c.toDataURL("image/jpeg", q);
-      while (s.length > 3000000 && q > 0.3) { q -= 0.1; s = c.toDataURL("image/jpeg", q); }
+      while (s.length > maxLen && q > 0.3) { q -= 0.1; s = c.toDataURL("image/jpeg", q); }
       URL.revokeObjectURL(url); res(s);
     };
     im.onerror = () => rej(new Error("Imagem inválida"));
@@ -491,28 +701,49 @@ function fileToDataUrl(file, maxDim = 1600) {
   });
 }
 
+const S = (tag, attrs) => {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  return e;
+};
+const okImg = s => typeof s === "string" && s.startsWith("data:image/");
+const HEX = /^#[0-9a-f]{6}$/i;
+function parseSpotify(u) {
+  u = String(u || "").trim();
+  const m = u.match(/open\.spotify\.com\/(?:intl-[a-z]+\/)?(playlist|album|track|episode|show|artist)\/([A-Za-z0-9]+)/)
+    || u.match(/^spotify:(playlist|album|track|episode|show|artist):([A-Za-z0-9]+)$/);
+  return m ? { type: m[1], id: m[2] } : null;
+}
+
 function tableScreen(tkey, tname, gm) {
   const base = `tables/${tkey}`;
   let tokens = {}, online = {}, selected = null, closing = false, drag = null, lastW = 0, modal = null;
+  let tool = "move", drawColor = "#e53935", preview = null, ruler = null;
+  let grid = null, draws = {}, round = 0, maps = {}, activeMap = null, mapUnsub = null, music = null, lastMusic = null, ro = null;
+  let lastShow = null, lastPing = null, pingInit = false, showEl = null, lastCondJ = "";
   const caches = { sheets: {}, npcs: {} };
   const tokEls = {};
+  const err = e => toast("Erro: " + (e && e.message ? e.message : e));
 
+  /* ---------- elementos ---------- */
   const layer = h("div", { class: "layer" });
   const img = h("img", { class: "hidden", alt: "Mapa", draggable: "false" });
-  const ph = h("div", { class: "ph" }, gm ? "Nenhum mapa. Use “Enviar mapa” para colocar uma imagem." : "Aguardando o mestre colocar um mapa.");
-  const stage = h("div", { class: "stage" }, ph, img, layer);
-  const sideSheets = h("div", { class: "btns" });
+  const ph = h("div", { class: "ph" }, gm ? "Nenhum mapa. Use “Mapas” para adicionar uma imagem." : "Aguardando o mestre colocar um mapa.");
+  const fx = S("svg", { class: "fx" });
+  const stage = h("div", { class: "stage" }, ph, img, fx, layer);
+  const sideSheets = h("div", { class: "btns" }), sideOnline = h("div", { class: "btns" }), musicBox = h("div");
   const panel = h("div", { class: "card hidden" });
-  const fileIn = h("input", { type: "file", accept: "image/*", class: "hidden" });
   const condBox = h("div", { class: "field" });
-  let lastCondJ = "";
+  const durIn = h("input", { type: "number", min: "1", placeholder: "Sem limite", style: "max-width:120px" });
+  const roundLbl = h("span", { class: "muted", style: "white-space:nowrap" }, "Rodada 0");
+  img.addEventListener("load", () => drawFx());
 
-  /* --- saída --- */
+  /* ---------- saída ---------- */
   const leave = async () => {
     if (gm) {
-      if (!confirm("Encerrar a mesa? Todos os jogadores serão removidos.")) return;
+      if (!confirm("Fechar a mesa? Os jogadores serão removidos, mas mapas, tokens e desenhos ficam salvos para a próxima sessão.")) return;
       closing = true;
-      try { await remove(ref(db, base)); await remove(ref(db, "maps/" + tkey)); } catch (e) { toast("Erro: " + e.message); }
+      try { await update(ref(db), { [`${base}/meta/open`]: false, [`${base}/online`]: null }); } catch (e) { err(e); }
       masterMenu();
     } else {
       closing = true;
@@ -520,20 +751,83 @@ function tableScreen(tkey, tname, gm) {
       playerMenu(me.name);
     }
   };
+  const kick = key => update(ref(db), { [`${base}/online/${key}`]: null, [`${base}/kicks/${key}`]: Date.now() }).catch(err);
 
-  /* --- barra superior --- */
-  const tbar = h("div", { class: "tbar" }, h("div", { class: "ttl" }, "Mesa: " + tname),
-    gm && h("button", { class: "btn small", onclick: newTokenModal }, "+ Novo token"),
-    gm && h("button", { class: "btn small", onclick: () => fileIn.click() }, "Enviar mapa"),
-    gm && h("button", { class: "btn small", onclick: () => set(ref(db, "maps/" + tkey), null) }, "Remover mapa"),
-    h("button", { class: "btn small danger", onclick: leave }, gm ? "Encerrar mesa" : "Sair da mesa"), fileIn);
-  fileIn.addEventListener("change", async () => {
-    const f = fileIn.files[0]; fileIn.value = ""; if (!f) return;
-    try { toast("Enviando mapa…", true); await set(ref(db, "maps/" + tkey), { data: await fileToDataUrl(f) }); }
-    catch (e) { toast("Não foi possível enviar o mapa."); }
+  /* ---------- ferramentas ---------- */
+  const toolBtns = {};
+  const mkTool = (id, label) => { const b = h("button", { type: "button", class: "btn small", onclick: () => setTool(id) }, label); toolBtns[id] = b; return b; };
+  function setTool(id) {
+    tool = id; ruler = null; preview = null;
+    Object.entries(toolBtns).forEach(([k, b]) => b.classList.toggle("on", k === id));
+    stage.classList.toggle("tool", id !== "move"); drawFx();
+  }
+  const pt = e => {
+    const r = layer.getBoundingClientRect();
+    return { x: clampN((e.clientX - r.left) / r.width, 0, 1), y: clampN((e.clientY - r.top) / r.height, 0, 1) };
+  };
+  layer.addEventListener("pointerdown", e => {
+    if (tool === "move") { if (gm && e.target === layer) select(null); return; }
+    if (!gm && tool !== "ruler") return;
+    e.preventDefault(); try { layer.setPointerCapture(e.pointerId); } catch (_) {}
+    const p = pt(e);
+    if (tool === "ping") { set(ref(db, `${base}/ping`), { id: Date.now().toString(36), x: p.x, y: p.y }).catch(err); return; }
+    ruler = null; preview = { kind: tool, x1: p.x, y1: p.y, x2: p.x, y2: p.y }; drawFx();
   });
+  layer.addEventListener("pointermove", e => { if (!preview) return; const p = pt(e); preview.x2 = p.x; preview.y2 = p.y; drawFx(); });
+  const endDraw = e => {
+    if (!preview) return;
+    const pv = preview; preview = null; const p = pt(e); pv.x2 = p.x; pv.y2 = p.y;
+    if (pv.kind === "ruler") ruler = pv;
+    else if (gm && Math.hypot((pv.x2 - pv.x1) * stage.clientWidth, (pv.y2 - pv.y1) * stage.clientHeight) > 6)
+      set(ref(db, `${base}/draws/d${Date.now().toString(36)}`), { kind: pv.kind, x1: pv.x1, y1: pv.y1, x2: pv.x2, y2: pv.y2, color: drawColor }).catch(err);
+    drawFx();
+  };
+  layer.addEventListener("pointerup", endDraw); layer.addEventListener("pointercancel", endDraw);
 
-  /* --- tokens --- */
+  function shapeEls(d, W, H) {
+    const x1 = d.x1 * W, y1 = d.y1 * H, x2 = d.x2 * W, y2 = d.y2 * H, c = HEX.test(d.color || "") ? d.color : "#e53935";
+    if (d.kind === "line") return [S("line", { x1, y1, x2, y2, stroke: c, "stroke-width": 4, "stroke-linecap": "round" })];
+    if (d.kind === "circle") return [S("circle", { cx: x1, cy: y1, r: Math.hypot(x2 - x1, y2 - y1), fill: c, "fill-opacity": 0.25, stroke: c, "stroke-width": 3 })];
+    if (d.kind === "cone") {
+      const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1, px = -dy / L, py = dx / L;
+      return [S("polygon", { points: `${x1},${y1} ${x2 + px * L / 2},${y2 + py * L / 2} ${x2 - px * L / 2},${y2 - py * L / 2}`,
+        fill: c, "fill-opacity": 0.25, stroke: c, "stroke-width": 3, "stroke-linejoin": "round" })];
+    }
+    return [];
+  }
+  function drawFx() {
+    const W = stage.clientWidth, H = stage.clientHeight; if (!W || !H) return;
+    fx.setAttribute("width", W); fx.setAttribute("height", H); fx.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const els = [];
+    const cols = grid ? clampN(Math.round(Number(grid.cols)) || 20, 2, 100) : 20, cs = W / cols;
+    const unit = grid && Number(grid.unit) > 0 ? Number(grid.unit) : 1.5;
+    if (grid && grid.on) {
+      const st = { stroke: "rgba(255,255,255,.3)", "stroke-width": 1 };
+      for (let i = 1; i < cols; i++) els.push(S("line", { x1: i * cs, y1: 0, x2: i * cs, y2: H, ...st }));
+      for (let y = cs; y < H; y += cs) els.push(S("line", { x1: 0, y1: y, x2: W, y2: y, ...st }));
+    }
+    Object.values(draws || {}).forEach(d => { if (d) els.push(...shapeEls(d, W, H)); });
+    if (preview && preview.kind !== "ruler") els.push(...shapeEls({ ...preview, color: drawColor }, W, H));
+    const r = preview && preview.kind === "ruler" ? preview : ruler;
+    if (r) {
+      const x1 = r.x1 * W, y1 = r.y1 * H, x2 = r.x2 * W, y2 = r.y2 * H, cells = Math.hypot(x2 - x1, y2 - y1) / cs;
+      const fmt = n => n.toFixed(1).replace(".", ",");
+      const t = S("text", { x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 8, "text-anchor": "middle", fill: "#fff", stroke: "#000", "stroke-width": 3,
+        "paint-order": "stroke", "font-size": 14, "font-weight": "bold" });
+      t.textContent = `${fmt(cells * unit)} m (${fmt(cells)} casas)`;
+      els.push(S("line", { x1, y1, x2, y2, stroke: "#fff", "stroke-width": 3, "stroke-dasharray": "8 6", "stroke-linecap": "round" }),
+        S("circle", { cx: x1, cy: y1, r: 5, fill: "#fff" }), S("circle", { cx: x2, cy: y2, r: 5, fill: "#fff" }), t);
+    }
+    fx.replaceChildren(...els);
+  }
+  if (window.ResizeObserver) { ro = new ResizeObserver(() => drawFx()); ro.observe(stage); }
+
+  function showPing(p) {
+    const el = h("div", { class: "ping", style: `left:${clampN(Number(p.x) || 0, 0, 1) * 100}%;top:${clampN(Number(p.y) || 0, 0, 1) * 100}%` });
+    layer.append(el); setTimeout(() => el.remove(), 2600);
+  }
+
+  /* ---------- tokens ---------- */
   const canMove = t => gm || t.id === "p_" + me.key;
   const visible = t => t.kind !== "player" || online[t.id.slice(2)];
   function renderTokens() {
@@ -546,7 +840,7 @@ function tableScreen(tkey, tname, gm) {
         el = h("div", { class: "token" }, h("div", { class: "dot" }), h("div", { class: "tl" }), h("div", { class: "cd" }));
         bindToken(el, id); tokEls[id] = el; layer.append(el);
       }
-      const col = /^#[0-9a-f]{6}$/i.test(t.color || "") ? t.color : "#888888";
+      const col = HEX.test(t.color || "") ? t.color : "#888888";
       el.style.setProperty("--s", clampN(Number(t.size) || 5, 1, 30));
       el.style.left = clampN(Number(t.x) || 0.5, 0, 1) * 100 + "%";
       el.style.top = clampN(Number(t.y) || 0.5, 0, 1) * 100 + "%";
@@ -558,7 +852,7 @@ function tableScreen(tkey, tname, gm) {
     }
     for (const id of Object.keys(tokEls)) if (!seen[id]) { tokEls[id].remove(); delete tokEls[id]; if (selected === id) select(null); }
     if (gm && selected && tokens[selected]) {
-      const j = JSON.stringify(tokens[selected].conds || {});
+      const j = JSON.stringify([tokens[selected].conds || {}, tokens[selected].dur || {}]);
       if (j !== lastCondJ) { lastCondJ = j; drawConds(); }
     }
   }
@@ -569,25 +863,46 @@ function tableScreen(tkey, tname, gm) {
       if (!canMove(t)) return;
       e.preventDefault(); el.setPointerCapture(e.pointerId); drag = id;
     });
-    const pos = e => {
-      const r = layer.getBoundingClientRect();
-      return { x: clampN((e.clientX - r.left) / r.width, 0, 1), y: clampN((e.clientY - r.top) / r.height, 0, 1) };
-    };
     el.addEventListener("pointermove", e => {
       if (drag !== id) return;
-      const p = pos(e); el.style.left = p.x * 100 + "%"; el.style.top = p.y * 100 + "%";
+      const p = pt(e); el.style.left = p.x * 100 + "%"; el.style.top = p.y * 100 + "%";
       Object.assign(tokens[id], p);
       const now = Date.now(); if (now - lastW > 90) { lastW = now; update(ref(db, `${base}/tokens/${id}`), p).catch(() => {}); }
     });
     const end = e => {
       if (drag !== id) return; drag = null;
-      const p = pos(e); Object.assign(tokens[id], p);
+      const p = pt(e); Object.assign(tokens[id], p);
       update(ref(db, `${base}/tokens/${id}`), p).catch(() => {});
     };
     el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
   }
-  layer.addEventListener("pointerdown", e => { if (gm && e.target === layer) select(null); });
 
+  function condWrite(id, cid, val, dur) {
+    const t = tokens[id], up = {}, d = val == null ? null : (dur || null);
+    up[`${base}/tokens/${id}/conds/${cid}`] = val; up[`${base}/tokens/${id}/dur/${cid}`] = d;
+    if (t && t.kind === "player") { const k = id.slice(2); up[`sheets/${k}/conds/${cid}`] = val; up[`sheets/${k}/dur/${cid}`] = d; }
+    return update(ref(db), up);
+  }
+  function drawConds() {
+    const id = selected, t = tokens[id]; if (!t) return;
+    const cur = t.conds || {}, dur = t.dur || {};
+    const chips = h("div", { class: "chips" });
+    CONDS.forEach(c => {
+      const on = !!cur[c.id];
+      chips.append(h("button", { type: "button", class: "cbtn" + (on ? " on" : ""), onclick: () => {
+        (on ? condWrite(id, c.id, null) : condWrite(id, c.id, c.ex ? 1 : true, Number(durIn.value) || null)).catch(err);
+      } }, swatch(on ? condColor(c, cur[c.id]) : c.c), c.n + (on && dur[c.id] ? ` (${dur[c.id]})` : "")));
+    });
+    const nodes = [h("label", {}, "Duração ao aplicar, em rodadas (vazio = sem limite)"), durIn,
+      h("label", { style: "margin-top:8px" }, "Condições (toque para aplicar ou remover)"), chips];
+    if (cur.exaustao) {
+      const lv = clampN(Math.round(Number(cur.exaustao)) || 1, 1, 6), ex = CONDS.find(c => c.ex);
+      nodes.push(h("label", { style: "margin-top:8px" }, "Nível de exaustão"),
+        h("div", { class: "chips" }, ex.levels.map((l, i) => h("button", { type: "button", class: "cbtn" + (lv === i + 1 ? " on" : ""),
+          onclick: () => condWrite(id, "exaustao", i + 1, dur.exaustao || null).catch(err) }, swatch(l.c), String(i + 1)))));
+    }
+    condBox.replaceChildren(...nodes);
+  }
   function select(id) {
     selected = id;
     Object.entries(tokEls).forEach(([k, el]) => el.classList.toggle("sel", k === id));
@@ -597,7 +912,7 @@ function tableScreen(tkey, tname, gm) {
     const t = tokens[id]; if (!t) return;
     const w = patch => update(ref(db, `${base}/tokens/${id}`), patch).catch(() => {});
     const name = h("input", { type: "text", value: t.name || "", maxlength: "20", disabled: t.kind === "player", oninput: e => w({ name: e.target.value }) });
-    const col = h("input", { type: "color", value: /^#[0-9a-f]{6}$/i.test(t.color || "") ? t.color : "#888888", oninput: e => w({ color: e.target.value }) });
+    const col = h("input", { type: "color", value: HEX.test(t.color || "") ? t.color : "#888888", oninput: e => w({ color: e.target.value }) });
     const size = h("input", { type: "range", min: "2", max: "20", step: "0.5", value: String(t.size || 5), oninput: e => w({ size: Number(e.target.value) }) });
     panel.replaceChildren(h("h3", {}, "Token"),
       h("div", { class: "field" }, h("label", {}, "Nome"), name),
@@ -605,19 +920,17 @@ function tableScreen(tkey, tname, gm) {
       h("div", { class: "field" }, h("label", {}, "Tamanho"), size),
       condBox,
       t.kind === "custom" && h("button", { class: "btn small danger", onclick: () => { remove(ref(db, `${base}/tokens/${id}`)); select(null); } }, "Excluir token"));
-    lastCondJ = JSON.stringify(t.conds || {}); drawConds();
+    lastCondJ = JSON.stringify([t.conds || {}, t.dur || {}]); drawConds();
   }
-
   function newTokenModal() {
     let color = "#e53935";
     const name = h("input", { type: "text", maxlength: "20", placeholder: "Nome do token" });
     const col = h("input", { type: "color", value: color, oninput: e => { color = e.target.value; } });
     const size = h("input", { type: "range", min: "2", max: "20", step: "0.5", value: "5" });
     const create = () => {
-      const nm = name.value.trim() || "Token";
       const id = "c_" + Date.now().toString(36);
-      set(ref(db, `${base}/tokens/${id}`), { kind: "custom", name: nm, color, size: Number(size.value), x: 0.5, y: 0.5 })
-        .then(closeModal).catch(e => toast("Erro: " + e.message));
+      set(ref(db, `${base}/tokens/${id}`), { kind: "custom", name: name.value.trim() || "Token", color, size: Number(size.value), x: 0.5, y: 0.5 })
+        .then(closeModal).catch(err);
     };
     openModal("Novo token", h("div", {},
       h("div", { class: "field" }, h("label", {}, "Nome"), name),
@@ -626,40 +939,23 @@ function tableScreen(tkey, tname, gm) {
       h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: create }, "Criar"))));
   }
 
-  /* --- condições --- */
-  function drawConds() {
-    const t = tokens[selected]; if (!t) return;
-    const cur = t.conds || {}, cpath = `${base}/tokens/${selected}/conds/`;
-    const err = e => toast("Erro: " + e.message);
-    const nodes = [h("label", {}, "Condições (toque para aplicar ou remover)")];
-    const chips = h("div", { class: "chips" });
-    CONDS.forEach(c => {
-      const on = !!cur[c.id];
-      chips.append(h("button", { type: "button", class: "cbtn" + (on ? " on" : ""), onclick: () => {
-        (on ? remove(ref(db, cpath + c.id)) : set(ref(db, cpath + c.id), c.ex ? 1 : true)).catch(err);
-      } }, swatch(on ? condColor(c, cur[c.id]) : c.c), c.n));
-    });
-    nodes.push(chips);
-    if (cur.exaustao) {
-      const lv = clampN(Math.round(Number(cur.exaustao)) || 1, 1, 6), ex = CONDS.find(c => c.ex);
-      nodes.push(h("label", { style: "margin-top:8px" }, "Nível de exaustão"),
-        h("div", { class: "chips" }, ex.levels.map((l, i) => h("button", { type: "button", class: "cbtn" + (lv === i + 1 ? " on" : ""),
-          onclick: () => set(ref(db, cpath + "exaustao"), i + 1).catch(err) }, swatch(l.c), String(i + 1)))));
+  /* ---------- rodadas ---------- */
+  function nextRound() {
+    const up = { [`${base}/round`]: round + 1 }, ended = [];
+    for (const [id, t] of Object.entries(tokens)) {
+      for (const [cid, left0] of Object.entries((t && t.dur) || {})) {
+        const left = (Number(left0) || 0) - 1, k = t.kind === "player" ? id.slice(2) : null, c = CONDS.find(x => x.id === cid);
+        const set2 = v => { up[`${base}/tokens/${id}/dur/${cid}`] = v; if (k) up[`sheets/${k}/dur/${cid}`] = v; };
+        if (left <= 0) {
+          up[`${base}/tokens/${id}/conds/${cid}`] = null; if (k) up[`sheets/${k}/conds/${cid}`] = null; set2(null);
+          ended.push(`${t.name || id}: ${c ? c.n : cid}`);
+        } else set2(left);
+      }
     }
-    condBox.replaceChildren(...nodes);
+    update(ref(db), up).then(() => { if (ended.length) toast("Condições encerradas — " + ended.join("; "), true); }).catch(err);
   }
-  function showCond(c) {
-    const body = h("div", {},
-      !c.ex && h("p", {}, swatch(c.c), " Cor ", c.c),
-      h("ul", {}, c.d.map(x => h("li", {}, x))),
-      c.ex && h("div", {}, c.levels.map((l, i) => h("div", { class: "vrow" },
-        h("div", { class: "k" }, swatch(l.c), "Nível " + (i + 1)), h("div", { class: "v" }, l.d)))));
-    openModal(c.n, body);
-  }
-  const condList = () => h("div", { class: "btns" }, CONDS.map(c =>
-    h("button", { type: "button", class: "btn small", onclick: () => showCond(c) }, swatch(c.ex ? c.levels[2].c : c.c), c.n)));
 
-  /* --- modal / fichas --- */
+  /* ---------- modal ---------- */
   function openModal(title, body, live) {
     closeModal();
     const x = h("button", { class: "x", "aria-label": "Fechar", onclick: closeModal }, "×");
@@ -667,10 +963,16 @@ function tableScreen(tkey, tname, gm) {
     modal = { el: h("div", { class: "overlay" }, h("div", { class: "modal" }, h("div", { class: "mhead" }, h("b", {}, title), x), mbody)), mbody, live };
     document.body.append(modal.el);
   }
-  function closeModal() { if (modal) { modal.el.remove(); modal = null; } }
+  function closeModal() { if (modal) { const m = modal; modal = null; m.el.remove(); if (m.onClose) m.onClose(); } }
+  const refreshModal = () => { if (modal && modal.live) modal.mbody.replaceChildren(modal.live()); };
   subs.push(closeModal);
+
+  /* ---------- fichas e listas laterais ---------- */
   function showSheet(kind, key) {
-    const live = () => { const d = (kind === "npc" ? caches.npcs : caches.sheets)[key]; return d ? sheetView(d, (kind === "npc" ? "npcs/" : "sheets/") + key) : h("div", {}, "Ficha não encontrada."); };
+    const live = () => {
+      const d = (kind === "npc" ? caches.npcs : caches.sheets)[key];
+      return d ? sheetView(d, (kind === "npc" ? "npcs/" : "sheets/") + key) : h("div", {}, "Ficha não encontrada.");
+    };
     const d = (kind === "npc" ? caches.npcs : caches.sheets)[key];
     openModal(d ? d.name : key, live(), live);
   }
@@ -683,34 +985,217 @@ function tableScreen(tkey, tname, gm) {
       const d = caches.sheets[me.key];
       sideSheets.replaceChildren(d ? h("button", { class: "btn", onclick: () => showSheet("player", me.key) }, d.name || me.name) : h("div", { class: "muted" }, "…"));
     }
-    if (modal && modal.live) modal.mbody.replaceChildren(modal.live());
+    refreshModal();
+  }
+  function drawOnline() {
+    const es = Object.entries(online).filter(([, n]) => n);
+    sideOnline.replaceChildren(...(es.length ? es.map(([k, n]) => h("div", { class: "row" },
+      h("span", { style: "flex:1" }, typeof n === "string" ? n : k),
+      gm && h("button", { class: "btn small danger", onclick: () => { if (confirm("Expulsar " + (typeof n === "string" ? n : k) + " da mesa?")) kick(k); } }, "Expulsar")))
+      : [h("div", { class: "muted" }, "Ninguém online.")]));
+  }
+  function showCond(c) {
+    openModal(c.n, h("div", {},
+      !c.ex && h("p", {}, swatch(c.c), " Cor ", c.c),
+      h("ul", {}, c.d.map(x => h("li", {}, x))),
+      c.ex && h("div", {}, c.levels.map((l, i) => h("div", { class: "vrow" }, h("div", { class: "k" }, swatch(l.c), "Nível " + (i + 1)), h("div", { class: "v" }, l.d))))));
+  }
+  const condList = () => h("div", { class: "btns" }, CONDS.map(c =>
+    h("button", { type: "button", class: "btn small", onclick: () => showCond(c) }, swatch(c.ex ? c.levels[2].c : c.c), c.n)));
+
+  /* ---------- mapas (mestre) ---------- */
+  function setMap(data) {
+    if (okImg(data)) { img.src = data; img.classList.remove("hidden"); ph.classList.add("hidden"); }
+    else { img.removeAttribute("src"); img.classList.add("hidden"); ph.classList.remove("hidden"); }
+    drawFx();
+  }
+  function mapsModal() {
+    const fileIn = h("input", { type: "file", accept: "image/*", class: "hidden" });
+    fileIn.addEventListener("change", async () => {
+      const f = fileIn.files[0]; fileIn.value = ""; if (!f) return;
+      try {
+        toast("Enviando mapa…", true);
+        const id = "m" + Date.now().toString(36);
+        await set(ref(db, `mapsData/${tkey}/${id}`), { data: await fileToDataUrl(f, 1600, 3000000) });
+        await set(ref(db, `mapsMeta/${tkey}/${id}`), { name: f.name.replace(/\.[^.]+$/, "").slice(0, 40) || "Mapa" });
+        await set(ref(db, `${base}/activeMap`), id);
+      } catch (e) { toast("Não foi possível enviar o mapa."); }
+    });
+    const delMap = id => {
+      if (!confirm("Excluir este mapa?")) return;
+      const up = { [`mapsMeta/${tkey}/${id}`]: null, [`mapsData/${tkey}/${id}`]: null };
+      if (id === activeMap) up[`${base}/activeMap`] = null;
+      update(ref(db), up).catch(err);
+    };
+    const live = () => {
+      const es = Object.entries(maps);
+      return h("div", {}, es.length ? es.map(([id, m]) => h("div", { class: "row", style: "margin-bottom:8px" },
+        h("button", { class: "btn small" + (id === activeMap ? " primary" : ""), style: "flex:1;text-align:left", onclick: () => set(ref(db, `${base}/activeMap`), id).catch(err) },
+          (id === activeMap ? "● " : "") + (m.name || id)),
+        h("button", { class: "btn small danger", onclick: () => delMap(id) }, "Excluir")))
+        : h("div", { class: "muted", style: "margin-bottom:8px" }, "Nenhum mapa ainda."),
+      h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: () => fileIn.click() }, "+ Adicionar mapa"),
+        h("button", { class: "btn", onclick: () => set(ref(db, `${base}/activeMap`), null).catch(err) }, "Sem mapa"), fileIn));
+    };
+    openModal("Mapas da mesa", live(), live);
+  }
+  function gridModal() {
+    const on = h("input", { type: "checkbox", checked: !!(grid && grid.on) });
+    const cols = h("input", { type: "number", min: "2", max: "100", value: String((grid && grid.cols) || 20) });
+    const unit = h("input", { type: "number", min: "0.1", step: "0.1", value: String((grid && grid.unit) || 1.5) });
+    openModal("Grade do mapa", h("div", {},
+      h("div", { class: "field" }, h("label", { class: "chk" }, on, " Mostrar grade para todos")),
+      h("div", { class: "field" }, h("label", {}, "Quadrados na largura do mapa"), cols),
+      h("div", { class: "field" }, h("label", {}, "Distância de cada quadrado (metros)"), unit),
+      h("div", { class: "muted" }, "A régua de todos usa essa escala. Se a grade estiver desligada, a régua usa 20 quadrados de 1,5 m."),
+      h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: () =>
+        set(ref(db, `${base}/grid`), { on: on.checked, cols: clampN(Math.round(Number(cols.value)) || 20, 2, 100), unit: Number(unit.value) > 0 ? Number(unit.value) : 1.5 })
+          .then(closeModal).catch(err) }, "Salvar"))));
   }
 
-  /* --- montagem --- */
-  screen(
-    h("div", {}, tbar, h("div", { class: "tbl" },
-      h("div", {}, h("div", { class: "stagewrap" }, stage)),
-      h("aside", { class: "side" }, h("div", { class: "card" }, h("h3", {}, "Fichas"), sideSheets),
-        h("div", { class: "card" }, h("h3", {}, "Condições"), condList()), panel))));
+  /* ---------- imagem para todos (mestre) ---------- */
+  function openShow(v) {
+    closeShow();
+    if (!okImg(v.data)) return;
+    const x = h("button", { class: "x", "aria-label": "Fechar", onclick: closeShow }, "×");
+    showEl = h("div", { class: "overlay show" }, h("div", { class: "modal" },
+      h("div", { class: "mhead" }, h("b", {}, v.title || "Imagem do mestre"),
+        h("div", { class: "row" }, gm && h("button", { class: "btn small", onclick: () => remove(ref(db, `shows/${tkey}`)).catch(err) }, "Fechar para todos"), x)),
+      h("div", { class: "mbody" }, h("img", { class: "showimg", src: v.data, alt: "" }))));
+    document.body.append(showEl);
+  }
+  function closeShow() { if (showEl) { showEl.remove(); showEl = null; } }
+  subs.push(closeShow);
+  function showImageModal() {
+    const title = h("input", { type: "text", maxlength: "60", placeholder: "Título (opcional)" });
+    const file = h("input", { type: "file", accept: "image/*" });
+    file.addEventListener("change", async () => {
+      const f = file.files[0]; if (!f) return;
+      try {
+        toast("Enviando imagem…", true);
+        await set(ref(db, `shows/${tkey}`), { id: Date.now().toString(36), title: title.value.trim(), data: await fileToDataUrl(f, 1200, 700000) });
+        closeModal();
+      } catch (e) { toast("Não foi possível enviar a imagem."); }
+    });
+    openModal("Mostrar imagem para todos", h("div", {},
+      h("div", { class: "field" }, h("label", {}, "Título"), title),
+      h("div", { class: "field" }, h("label", {}, "Imagem (retrato, item, carta…)"), file),
+      h("div", { class: "muted" }, "A imagem aparece na tela de todos os jogadores da mesa.")));
+  }
 
-  /* --- escuta em tempo real (após screen, que limpa as inscrições) --- */
-  subs.push(closeModal);
-  listen(`${base}/meta`, v => { if (!v && !closing) { closing = true; toast("O mestre encerrou a mesa."); if (gm) masterMenu(); else playerMenu(me.name); } });
+  /* ---------- notas do mestre ---------- */
+  async function notesModal() {
+    let timer = null, loaded = false;
+    const ta = h("textarea", { rows: "14", placeholder: "Anotações privadas do mestre (só você vê)…", disabled: true });
+    const save = () => { clearTimeout(timer); return loaded ? set(ref(db, "notes/" + tkey), ta.value).catch(err) : null; };
+    ta.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(save, 800); });
+    openModal("Notas do Mestre", h("div", {}, ta, h("div", { class: "muted" }, "Salvas automaticamente. Os jogadores não veem estas notas.")));
+    modal.onClose = save;
+    try { const s = await get(ref(db, "notes/" + tkey)); ta.value = s.val() || ""; loaded = true; ta.disabled = false; ta.focus(); } catch (e) { err(e); }
+  }
+
+  /* ---------- música ---------- */
+  function drawMusic() {
+    const ok = music && /^(playlist|album|track|episode|show|artist)$/.test(music.type) && /^[A-Za-z0-9]+$/.test(music.id || "");
+    const key = ok ? music.type + "/" + music.id : "";
+    if (key === lastMusic) return; lastMusic = key;
+    musicBox.replaceChildren(ok ? h("iframe", { src: `https://open.spotify.com/embed/${key}`, width: "100%", height: music.type === "track" || music.type === "episode" ? "152" : "352",
+      frameborder: "0", allow: "autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture", loading: "lazy", style: "border:0;border-radius:12px" })
+      : h("div", { class: "muted" }, "Nenhuma música."));
+  }
+  async function musicModal() {
+    const url = h("input", { type: "text", placeholder: "Link do Spotify (playlist, álbum ou música)" });
+    const nm = h("input", { type: "text", maxlength: "40", placeholder: "Nome para salvar na sua lista" });
+    const box = h("div"), msg = h("div", { class: "err" });
+    let saved = {};
+    const draw = () => box.replaceChildren(...Object.entries(saved).map(([id, p]) => h("div", { class: "row", style: "margin-bottom:6px" },
+      h("button", { class: "btn small", style: "flex:1;text-align:left", onclick: () => set(ref(db, `${base}/music`), { type: p.type, id: p.id }).catch(err) }, "▶ " + (p.name || id)),
+      h("button", { class: "btn small danger", onclick: async () => { await remove(ref(db, "playlists/" + id)).catch(err); load(); } }, "×"))));
+    const load = async () => { try { saved = (await get(ref(db, "playlists"))).val() || {}; draw(); } catch (e) {} };
+    const parsed = () => { const p = parseSpotify(url.value); msg.textContent = p ? "" : "Link do Spotify inválido."; return p; };
+    openModal("Música da mesa", h("div", {},
+      h("div", { class: "field" }, h("label", {}, "Link do Spotify"), url),
+      h("div", { class: "actions", style: "margin-bottom:12px" },
+        h("button", { class: "btn primary", onclick: () => { const p = parsed(); if (p) set(ref(db, `${base}/music`), p).then(() => toast("Música colocada para todos.", true)).catch(err); } }, "Tocar para todos"),
+        h("button", { class: "btn", onclick: () => set(ref(db, `${base}/music`), null).catch(err) }, "Parar")),
+      h("div", { class: "field" }, h("label", {}, "Salvar na minha lista de playlists"), nm,
+        h("button", { class: "btn small", style: "margin-top:8px", onclick: async () => {
+          const p = parsed(); if (!p) return; if (!nm.value.trim()) { msg.textContent = "Dê um nome para salvar."; return; }
+          await set(ref(db, "playlists/p" + Date.now().toString(36)), { ...p, name: nm.value.trim() }).catch(err); nm.value = ""; load(); } }, "Salvar")),
+      msg, h("h3", { style: "margin:14px 0 8px" }, "Minhas playlists"), box,
+      h("div", { class: "muted", style: "margin-top:10px" }, "Só o mestre escolhe a música. Cada jogador aperta o play no próprio aparelho; sem login no Spotify, ele toca apenas um trecho.")));
+    load();
+  }
+
+  /* ---------- barras ---------- */
+  const tbar = h("div", {},
+    h("div", { class: "tbar" }, h("div", { class: "ttl" }, "Mesa: " + tname), roundLbl,
+      gm && h("button", { class: "btn small", onclick: nextRound }, "Próxima rodada ▶"),
+      gm && h("button", { class: "btn small", title: "Zerar rodadas", onclick: () => { if (confirm("Zerar o contador de rodadas?")) set(ref(db, `${base}/round`), 0).catch(err); } }, "↺"),
+      h("button", { class: "btn small danger", onclick: leave }, gm ? "Fechar mesa" : "Sair da mesa")),
+    h("div", { class: "tbar" }, mkTool("move", "Mover"), mkTool("ruler", "Régua"),
+      gm && [mkTool("ping", "Ping"), mkTool("line", "Linha"), mkTool("circle", "Círculo"), mkTool("cone", "Cone"),
+        h("input", { type: "color", value: drawColor, title: "Cor do desenho", oninput: e => { drawColor = e.target.value; } }),
+        h("button", { class: "btn small", onclick: () => { if (confirm("Apagar todos os desenhos?")) remove(ref(db, `${base}/draws`)).catch(err); } }, "Limpar desenhos")]),
+    gm && h("div", { class: "tbar" },
+      h("button", { class: "btn small", onclick: newTokenModal }, "+ Token"),
+      h("button", { class: "btn small", onclick: mapsModal }, "Mapas"),
+      h("button", { class: "btn small", onclick: gridModal }, "Grade"),
+      h("button", { class: "btn small", onclick: showImageModal }, "Imagem p/ todos"),
+      h("button", { class: "btn small", onclick: musicModal }, "Música"),
+      h("button", { class: "btn small", onclick: notesModal }, "Notas")));
+
+  /* ---------- montagem ---------- */
+  screen(h("div", {}, tbar, h("div", { class: "tbl" },
+    h("div", {}, h("div", { class: "stagewrap" }, stage)),
+    h("aside", { class: "side" },
+      h("div", { class: "card" }, h("h3", {}, "Fichas"), sideSheets),
+      h("div", { class: "card" }, h("h3", {}, "Online"), sideOnline),
+      h("div", { class: "card" }, h("h3", {}, "Condições"), condList()),
+      h("div", { class: "card" }, h("h3", {}, "Música"), musicBox),
+      panel))));
+  subs.push(closeModal, closeShow, () => { if (ro) ro.disconnect(); });
+  setTool("move"); drawMusic(); drawOnline();
+
+  /* ---------- tempo real ---------- */
+  listen(`${base}/meta`, v => {
+    if ((!v || v.open === false) && !closing) {
+      closing = true; toast("A mesa foi fechada.");
+      if (gm) masterMenu(); else playerMenu(me.name);
+    }
+  });
   listen(`${base}/tokens`, v => { tokens = v || {}; renderTokens(); if (gm && selected && !tokens[selected]) select(null); });
-  listen(`${base}/online`, v => { online = v || {}; renderTokens(); });
-  listen("maps/" + tkey, v => {
-    const s = v && v.data;
-    if (typeof s === "string" && s.startsWith("data:image/")) { img.src = s; img.classList.remove("hidden"); ph.classList.add("hidden"); }
-    else { img.removeAttribute("src"); img.classList.add("hidden"); ph.classList.remove("hidden"); }
+  listen(`${base}/online`, v => { online = v || {}; renderTokens(); drawOnline(); });
+  listen(`${base}/grid`, v => { grid = v; drawFx(); });
+  listen(`${base}/draws`, v => { draws = v || {}; drawFx(); });
+  listen(`${base}/round`, v => { round = Number(v) || 0; roundLbl.textContent = "Rodada " + round; });
+  listen(`${base}/ping`, v => {
+    if (!pingInit) { pingInit = true; lastPing = v && v.id; return; }
+    if (v && v.id !== lastPing) { lastPing = v.id; showPing(v); }
+  });
+  listen(`${base}/activeMap`, v => {
+    activeMap = v || null; refreshModal();
+    if (mapUnsub) { mapUnsub(); mapUnsub = null; }
+    if (!activeMap) { setMap(null); return; }
+    mapUnsub = onValue(ref(db, `mapsData/${tkey}/${activeMap}`), s => { const d = s.val(); setMap(d && d.data); }, () => {});
+    subs.push(mapUnsub);
+  });
+  listen(`${base}/music`, v => { music = v; drawMusic(); });
+  listen(`shows/${tkey}`, v => {
+    if (!v) { closeShow(); lastShow = null; return; }
+    if (v.id !== lastShow) { lastShow = v.id; openShow(v); }
   });
   if (gm) {
+    listen(`mapsMeta/${tkey}`, v => { maps = v || {}; refreshModal(); });
     listen("sheets", v => { caches.sheets = v || {}; drawSideSheets(); });
     listen("npcs", v => { caches.npcs = v || {}; drawSideSheets(); });
   } else {
     listen("sheets/" + me.key, v => { caches.sheets = v ? { [me.key]: v } : {}; drawSideSheets(); });
-    // presença + token do jogador
     const id = "p_" + me.key;
-    set(ref(db, `${base}/online/${me.key}`), true).catch(() => {});
+    remove(ref(db, `${base}/kicks/${me.key}`)).catch(() => {}).then(() => {
+      listen(`${base}/kicks/${me.key}`, v => { if (v && !closing) { closing = true; toast("Você foi removido da mesa pelo mestre."); playerMenu(me.name); } });
+    });
+    set(ref(db, `${base}/online/${me.key}`), me.name).catch(() => {});
     onDisconnect(ref(db, `${base}/online/${me.key}`)).remove().catch(() => {});
     get(ref(db, `${base}/tokens/${id}`)).then(s => {
       if (!s.exists()) set(ref(db, `${base}/tokens/${id}`), { kind: "player", name: me.name, color: colorFor(me.key), size: 5,
