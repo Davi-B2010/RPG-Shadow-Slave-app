@@ -715,13 +715,29 @@ function parseSpotify(u) {
   return m ? { type: m[1], id: m[2] } : null;
 }
 
+let spotifyApi = null; const spotifyWait = [];
+function loadSpotifyApi(ok, fail) {
+  if (spotifyApi) { ok(spotifyApi); return; }
+  spotifyWait.push({ ok, fail });
+  if (document.getElementById("spotify-iframe-api")) return;
+  window.onSpotifyIframeApiReady = api => { spotifyApi = api; spotifyWait.splice(0).forEach(w => w.ok(api)); };
+  const sc = document.createElement("script");
+  sc.id = "spotify-iframe-api"; sc.src = "https://open.spotify.com/embed/iframe-api/v1"; sc.async = true;
+  sc.onerror = () => { sc.remove(); spotifyWait.splice(0).forEach(w => w.fail()); };
+  document.head.append(sc);
+  setTimeout(() => { if (!spotifyApi) spotifyWait.splice(0).forEach(w => w.fail()); }, 10000);
+}
+const normTxt = s => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
 function tableScreen(tkey, tname, gm) {
   const base = `tables/${tkey}`;
   let tokens = {}, online = {}, selected = null, closing = false, drag = null, lastW = 0, modal = null;
   let tool = "move", drawColor = "#e53935", preview = null, ruler = null;
-  let grid = null, draws = {}, round = 0, maps = {}, activeMap = null, mapUnsub = null, music = null, lastMusic = null, ro = null;
+  let grid = null, draws = {}, round = 0, maps = {}, activeMap = null, mapUnsub = null, music = null, ro = null, srvOff = 0;
+  let mctl = null, mready = false, mapi = false, mfail = false, mloaded = "", gmUri = "", mpb = { paused: true, pos: 0, at: 0 }, mpub = null;
+  let audioOn = gm, lastApply = 0, musicInit = false, rulerT = null, lastShowData = null;
   let lastShow = null, lastPing = null, pingInit = false, showEl = null, lastCondJ = "";
-  const caches = { sheets: {}, npcs: {} };
+  const caches = { sheets: {}, npcs: {}, bestiary: {} };
   const tokEls = {};
   const err = e => toast("Erro: " + (e && e.message ? e.message : e));
 
@@ -732,6 +748,9 @@ function tableScreen(tkey, tname, gm) {
   const fx = S("svg", { class: "fx" });
   const stage = h("div", { class: "stage" }, ph, img, fx, layer);
   const sideSheets = h("div", { class: "btns" }), sideOnline = h("div", { class: "btns" }), musicBox = h("div");
+  const showBtn = h("button", { type: "button", class: "btn small hidden", style: "margin-top:8px", onclick: () => lastShowData && openShow(lastShowData) }, "🖼 Rever imagem do mestre");
+  const bsearch = h("input", { type: "text", placeholder: "Pesquisar criatura…", oninput: () => drawBestiary() });
+  const bres = h("div", { class: "btns", style: "margin-top:8px" });
   const panel = h("div", { class: "card hidden" });
   const condBox = h("div", { class: "field" });
   const durIn = h("input", { type: "number", min: "1", placeholder: "Sem limite", style: "max-width:120px" });
@@ -777,7 +796,7 @@ function tableScreen(tkey, tname, gm) {
   const endDraw = e => {
     if (!preview) return;
     const pv = preview; preview = null; const p = pt(e); pv.x2 = p.x; pv.y2 = p.y;
-    if (pv.kind === "ruler") ruler = pv;
+    if (pv.kind === "ruler") { ruler = pv; clearTimeout(rulerT); rulerT = setTimeout(() => { ruler = null; drawFx(); }, 6000); }
     else if (gm && Math.hypot((pv.x2 - pv.x1) * stage.clientWidth, (pv.y2 - pv.y1) * stage.clientHeight) > 6)
       set(ref(db, `${base}/draws/d${Date.now().toString(36)}`), { kind: pv.kind, x1: pv.x1, y1: pv.y1, x2: pv.x2, y2: pv.y2, color: drawColor }).catch(err);
     drawFx();
@@ -919,6 +938,7 @@ function tableScreen(tkey, tname, gm) {
       h("div", { class: "field" }, h("label", {}, "Cor"), col),
       h("div", { class: "field" }, h("label", {}, "Tamanho"), size),
       condBox,
+      t.bkey && h("button", { class: "btn small", style: "margin-bottom:8px", onclick: () => showCreature(t.bkey) }, "Ficha da criatura"),
       t.kind === "custom" && h("button", { class: "btn small danger", onclick: () => { remove(ref(db, `${base}/tokens/${id}`)); select(null); } }, "Excluir token"));
     lastCondJ = JSON.stringify([t.conds || {}, t.dur || {}]); drawConds();
   }
@@ -1003,6 +1023,27 @@ function tableScreen(tkey, tname, gm) {
   const condList = () => h("div", { class: "btns" }, CONDS.map(c =>
     h("button", { type: "button", class: "btn small", onclick: () => showCond(c) }, swatch(c.ex ? c.levels[2].c : c.c), c.n)));
 
+  /* ---------- bestiário na mesa (mestre) ---------- */
+  function drawBestiary() {
+    const q = normTxt(bsearch.value).trim();
+    const ms = Object.entries(caches.bestiary).filter(([k, c]) => q && normTxt((c && c.name) || k).includes(q)).slice(0, 8);
+    bres.replaceChildren(...(ms.length ? ms.map(([k, c]) => h("button", { type: "button", class: "btn small", onclick: () => addCreature(k, c) },
+      "+ " + (c.name || k) + (c.rank ? " · " + c.rank : "")))
+      : [h("div", { class: "muted" }, q ? "Nenhuma criatura encontrada." : "Digite o nome para pesquisar.")]));
+  }
+  function addCreature(key, c) {
+    const n = Object.values(tokens).filter(t => t && t.bkey === key).length;
+    const k = Object.keys(tokens).length;
+    const nm = String(c.name || key), id = "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
+    set(ref(db, `${base}/tokens/${id}`), { kind: "custom", bkey: key, name: n ? `${nm.slice(0, 16)} ${n + 1}` : nm.slice(0, 20), color: "#b71c1c", size: 5,
+      x: 0.12 + (k % 8) * 0.1, y: Math.min(0.9, 0.15 + Math.floor(k / 8) * 0.14) })
+      .then(() => toast(`${nm} adicionado ao mapa.`, true)).catch(err);
+  }
+  function showCreature(key) {
+    const live = () => { const c = caches.bestiary[key]; return c ? creatureView(c, "bestiary/" + key) : h("div", {}, "Criatura não encontrada no bestiário."); };
+    openModal((caches.bestiary[key] && caches.bestiary[key].name) || key, live(), live);
+  }
+
   /* ---------- mapas (mestre) ---------- */
   function setMap(data) {
     if (okImg(data)) { img.src = data; img.classList.remove("hidden"); ph.classList.add("hidden"); }
@@ -1073,9 +1114,11 @@ function tableScreen(tkey, tname, gm) {
       const f = file.files[0]; if (!f) return;
       try {
         toast("Enviando imagem…", true);
-        await set(ref(db, `shows/${tkey}`), { id: Date.now().toString(36), title: title.value.trim(), data: await fileToDataUrl(f, 1200, 700000) });
-        closeModal();
-      } catch (e) { toast("Não foi possível enviar a imagem."); }
+        const payload = { id: Date.now().toString(36), title: title.value.trim(), data: await fileToDataUrl(f, 1000, 450000) };
+        await set(ref(db, `shows/${tkey}`), payload);
+        if (lastShow !== payload.id) { lastShow = payload.id; openShow(payload); }
+        closeModal(); toast("Imagem enviada para todos.", true);
+      } catch (e) { toast("Não foi possível enviar a imagem: " + (e && e.message ? e.message : e)); }
     });
     openModal("Mostrar imagem para todos", h("div", {},
       h("div", { class: "field" }, h("label", {}, "Título"), title),
@@ -1095,35 +1138,112 @@ function tableScreen(tkey, tname, gm) {
   }
 
   /* ---------- música ---------- */
-  function drawMusic() {
-    const ok = music && /^(playlist|album|track|episode|show|artist)$/.test(music.type) && /^[A-Za-z0-9]+$/.test(music.id || "");
-    const key = ok ? music.type + "/" + music.id : "";
-    if (key === lastMusic) return; lastMusic = key;
-    musicBox.replaceChildren(ok ? h("iframe", { src: `https://open.spotify.com/embed/${key}`, width: "100%", height: music.type === "track" || music.type === "episode" ? "152" : "352",
-      frameborder: "0", allow: "autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture", loading: "lazy", style: "border:0;border-radius:12px" })
-      : h("div", { class: "muted" }, "Nenhuma música."));
+  const sNow = () => Date.now() + srvOff;
+  const uriOf = m => {
+    const u = m && (m.uri || (m.type && m.id ? `spotify:${m.type}:${m.id}` : ""));
+    return /^spotify:(playlist|album|track|episode|show|artist):[A-Za-z0-9]+$/.test(u || "") ? u : "";
+  };
+  const expectedPos = () => (music.playing ? (Number(music.pos) || 0) + Math.max(0, sNow() - (Number(music.at) || sNow())) / 1000 : Number(music.pos) || 0);
+  function startMusic(p) {
+    set(ref(db, `${base}/music`), { uri: `spotify:${p.type}:${p.id}`, playing: false, pos: 0, at: sNow(), track: null })
+      .then(() => toast("Playlist colocada para todos. Aperte play no player.", true)).catch(err);
   }
+  function destroyMusic() {
+    if (mctl) { try { mctl.destroy(); } catch (e) {} }
+    mctl = null; mready = false; mapi = false; mfail = false; mloaded = ""; gmUri = ""; mpb = { paused: true, pos: 0, at: 0 }; mpub = null;
+  }
+  function fallbackIframe(uri) {
+    const m = /^spotify:([a-z]+):(.+)$/.exec(uri);
+    musicBox.replaceChildren(h("iframe", { src: `https://open.spotify.com/embed/${m[1]}/${m[2]}`, width: "100%", height: "352", frameborder: "0",
+      allow: "autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture", style: "border:0;border-radius:12px" }),
+      h("div", { class: "muted", style: "margin-top:6px" }, "Não foi possível sincronizar a música neste aparelho. Aperte play no player."));
+  }
+  function ensureMusic() {
+    const uri = uriOf(music);
+    if (!uri) { destroyMusic(); musicBox.replaceChildren(h("div", { class: "muted" }, "Nenhuma música.")); return; }
+    if (mfail) { fallbackIframe(uri); return; }
+    if (!mctl && !mapi) { initMusic(uri); return; }
+    applyMusic(false);
+  }
+  function initMusic(uri) {
+    mapi = true;
+    const mount = h("div");
+    const sound = !gm && h("button", { type: "button", class: "btn small primary", style: "margin-bottom:8px", onclick: () => {
+      audioOn = true; sound.textContent = "🔊 Som ativado"; applyMusic(true); } }, "🔊 Ativar som");
+    musicBox.replaceChildren(sound, h("div", { class: "muted", style: "margin-bottom:8px" },
+      gm ? "Use o player abaixo: todos acompanham." : "Para ouvir inteira, entre no Spotify neste navegador."), mount);
+    loadSpotifyApi(api => {
+      if (!mapi || closing) return;
+      api.createController(mount, { width: "100%", height: "352", uri }, c => {
+        mctl = c; mloaded = uri; gmUri = uri;
+        c.addListener("ready", () => { mready = true; applyMusic(false); });
+        c.addListener("playback_update", e => onPlayback((e && e.data) || {}));
+        c.addListener("playback_started", e => onTrack((e && e.data) || {}));
+      });
+    }, () => { mapi = false; mfail = true; const u = uriOf(music); if (u) fallbackIframe(u); });
+  }
+  function publishMusic(playing, pos) {
+    mpub = { playing, pos, at: Date.now() };
+    update(ref(db, `${base}/music`), { playing, pos, at: sNow() }).catch(() => {});
+  }
+  function onPlayback(d) {
+    const pos = (Number(d.position) || 0) / 1000, paused = !!d.isPaused, now = Date.now();
+    mpb = { paused, pos, at: now };
+    if (gm) {
+      const exp = mpub ? (mpub.playing ? mpub.pos + (now - mpub.at) / 1000 : mpub.pos) : -1e9;
+      if (!mpub || mpub.playing === paused || Math.abs(pos - exp) > 2.5 || now - mpub.at > 12000) publishMusic(!paused, pos);
+    } else if (now - lastApply > 2500) { lastApply = now; applyMusic(false); }
+  }
+  function onTrack(d) {
+    const u = d.playingURI || d.uri || "";
+    if (gm && /^spotify:(track|episode):[A-Za-z0-9]+$/.test(u)) {
+      mpub = { playing: true, pos: 0, at: Date.now() };
+      update(ref(db, `${base}/music`), { track: u, playing: true, pos: 0, at: sNow() }).catch(() => {});
+    }
+  }
+  function applyMusic(gesture) {
+    if (!mctl || !mready || !music) return;
+    const uri = uriOf(music); if (!uri) return;
+    if (gm) { if (gmUri !== uri) { gmUri = uri; try { mctl.loadUri(uri); } catch (e) {} } return; }
+    const target = /^spotify:(track|episode):[A-Za-z0-9]+$/.test(music.track || "") ? music.track : uri;
+    if (mloaded !== target) {
+      mloaded = target; mpb = { paused: true, pos: 0, at: Date.now() };
+      try { mctl.loadUri(target); } catch (e) {}
+      if (music.playing && audioOn) setTimeout(() => {
+        try { mctl.play(); } catch (e) {}
+        setTimeout(() => { try { mctl.seek(expectedPos()); } catch (e) {} }, 1200);
+      }, 1000);
+      return;
+    }
+    if (!audioOn) return;
+    const cur = mpb.paused ? mpb.pos : mpb.pos + (Date.now() - mpb.at) / 1000, exp = expectedPos();
+    if (music.playing) {
+      if (mpb.paused) { try { if (gesture || !mpb.pos) mctl.play(); else mctl.resume(); } catch (e) {} }
+      if (Math.abs(cur - exp) > 3) { try { mctl.seek(exp); } catch (e) {} }
+    } else if (!mpb.paused) { try { mctl.pause(); } catch (e) {} }
+  }
+
   async function musicModal() {
     const url = h("input", { type: "text", placeholder: "Link do Spotify (playlist, álbum ou música)" });
     const nm = h("input", { type: "text", maxlength: "40", placeholder: "Nome para salvar na sua lista" });
     const box = h("div"), msg = h("div", { class: "err" });
     let saved = {};
     const draw = () => box.replaceChildren(...Object.entries(saved).map(([id, p]) => h("div", { class: "row", style: "margin-bottom:6px" },
-      h("button", { class: "btn small", style: "flex:1;text-align:left", onclick: () => set(ref(db, `${base}/music`), { type: p.type, id: p.id }).catch(err) }, "▶ " + (p.name || id)),
+      h("button", { class: "btn small", style: "flex:1;text-align:left", onclick: () => startMusic(p) }, "▶ " + (p.name || id)),
       h("button", { class: "btn small danger", onclick: async () => { await remove(ref(db, "playlists/" + id)).catch(err); load(); } }, "×"))));
     const load = async () => { try { saved = (await get(ref(db, "playlists"))).val() || {}; draw(); } catch (e) {} };
     const parsed = () => { const p = parseSpotify(url.value); msg.textContent = p ? "" : "Link do Spotify inválido."; return p; };
     openModal("Música da mesa", h("div", {},
       h("div", { class: "field" }, h("label", {}, "Link do Spotify"), url),
       h("div", { class: "actions", style: "margin-bottom:12px" },
-        h("button", { class: "btn primary", onclick: () => { const p = parsed(); if (p) set(ref(db, `${base}/music`), p).then(() => toast("Música colocada para todos.", true)).catch(err); } }, "Tocar para todos"),
+        h("button", { class: "btn primary", onclick: () => { const p = parsed(); if (p) startMusic(p); } }, "Tocar para todos"),
         h("button", { class: "btn", onclick: () => set(ref(db, `${base}/music`), null).catch(err) }, "Parar")),
       h("div", { class: "field" }, h("label", {}, "Salvar na minha lista de playlists"), nm,
         h("button", { class: "btn small", style: "margin-top:8px", onclick: async () => {
           const p = parsed(); if (!p) return; if (!nm.value.trim()) { msg.textContent = "Dê um nome para salvar."; return; }
           await set(ref(db, "playlists/p" + Date.now().toString(36)), { ...p, name: nm.value.trim() }).catch(err); nm.value = ""; load(); } }, "Salvar")),
       msg, h("h3", { style: "margin:14px 0 8px" }, "Minhas playlists"), box,
-      h("div", { class: "muted", style: "margin-top:10px" }, "Só o mestre escolhe a música. Cada jogador aperta o play no próprio aparelho; sem login no Spotify, ele toca apenas um trecho.")));
+      h("div", { class: "muted", style: "margin-top:10px" }, "Você controla play, pausa e faixas no player da mesa, e os jogadores acompanham. Para ouvir inteiras, cada pessoa precisa estar logada no Spotify neste navegador, e as playlists precisam ser públicas.")));
     load();
   }
 
@@ -1148,14 +1268,14 @@ function tableScreen(tkey, tname, gm) {
   /* ---------- montagem ---------- */
   screen(h("div", {}, tbar, h("div", { class: "tbl" },
     h("div", {}, h("div", { class: "stagewrap" }, stage)),
-    h("aside", { class: "side" },
-      h("div", { class: "card" }, h("h3", {}, "Fichas"), sideSheets),
+    h("aside", { class: "side" }, panel,
+      h("div", { class: "card" }, h("h3", {}, "Fichas"), sideSheets, showBtn),
       h("div", { class: "card" }, h("h3", {}, "Online"), sideOnline),
+      gm && h("div", { class: "card" }, h("h3", {}, "Bestiário"), bsearch, bres),
       h("div", { class: "card" }, h("h3", {}, "Condições"), condList()),
-      h("div", { class: "card" }, h("h3", {}, "Música"), musicBox),
-      panel))));
-  subs.push(closeModal, closeShow, () => { if (ro) ro.disconnect(); });
-  setTool("move"); drawMusic(); drawOnline();
+      h("div", { class: "card" }, h("h3", {}, "Música"), musicBox)))));
+  subs.push(closeModal, closeShow, destroyMusic, () => { if (ro) ro.disconnect(); });
+  setTool("move"); ensureMusic(); drawOnline(); if (gm) drawBestiary();
 
   /* ---------- tempo real ---------- */
   listen(`${base}/meta`, v => {
@@ -1180,8 +1300,14 @@ function tableScreen(tkey, tname, gm) {
     mapUnsub = onValue(ref(db, `mapsData/${tkey}/${activeMap}`), s => { const d = s.val(); setMap(d && d.data); }, () => {});
     subs.push(mapUnsub);
   });
-  listen(`${base}/music`, v => { music = v; drawMusic(); });
+  listen(".info/serverTimeOffset", v => { srvOff = Number(v) || 0; });
+  listen(`${base}/music`, v => {
+    music = v;
+    if (gm && !musicInit) { musicInit = true; if (v && v.playing) update(ref(db, `${base}/music`), { playing: false }).catch(() => {}); }
+    ensureMusic();
+  });
   listen(`shows/${tkey}`, v => {
+    lastShowData = v; showBtn.classList.toggle("hidden", !v);
     if (!v) { closeShow(); lastShow = null; return; }
     if (v.id !== lastShow) { lastShow = v.id; openShow(v); }
   });
@@ -1189,6 +1315,7 @@ function tableScreen(tkey, tname, gm) {
     listen(`mapsMeta/${tkey}`, v => { maps = v || {}; refreshModal(); });
     listen("sheets", v => { caches.sheets = v || {}; drawSideSheets(); });
     listen("npcs", v => { caches.npcs = v || {}; drawSideSheets(); });
+    listen("bestiary", v => { caches.bestiary = v || {}; drawBestiary(); refreshModal(); });
   } else {
     listen("sheets/" + me.key, v => { caches.sheets = v ? { [me.key]: v } : {}; drawSideSheets(); });
     const id = "p_" + me.key;
