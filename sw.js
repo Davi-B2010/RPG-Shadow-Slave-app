@@ -1,6 +1,6 @@
-const CACHE = "shadow-slave-v4";
+const CACHE = "shadow-slave-v5";
 const SHELL = ["./", "./index.html", "./style.css", "./app.js", "./firebase-config.js",
-  "./manifest.webmanifest", "./icon.svg", "./icon-192.png", "./icon-512.png", "./title.png"];
+  "./manifest.webmanifest", "./icon.svg", "./icon-192.png", "./icon-512.png", "./title.png", "./pirata.svg"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

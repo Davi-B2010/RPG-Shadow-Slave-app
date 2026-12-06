@@ -284,7 +284,7 @@ function soulMilestone(path, d) {
     .then(() => toast("1000 fragmentos de alma! O mestre foi avisado e a barra foi reiniciada.", true))
     .catch(e => toast("Erro: " + e.message));
 }
-function sheetView(d, path, print) {
+function sheetView(d, path, print, inTable) {
   const root = h("div", { class: "sheet" });
   const tools = !print && h("div", { class: "actions noprint", style: "margin:8px 0 0" },
     path && h("button", { type: "button", class: "btn small", onclick: () => { if (confirm("Descanso curto: +50 de vida e +50% da sanidade atual. Continuar?")) restSheet(d, path, "short"); } }, "Descanso curto"),
@@ -293,7 +293,7 @@ function sheetView(d, path, print) {
   root.append(h("div", { class: "shead" }, h("h2", {}, d.name || "(sem nome)"),
     h("div", { class: "muted" }, d.kind === "npc" ? "NPC" : "Jogador: " + (d.playerName || "—")), tools));
   const act = CONDS.filter(c => d.conds && d.conds[c.id]);
-  root.append(h("section", { class: "card" }, h("h3", {}, "Condições"),
+  if (inTable) root.append(h("section", { class: "card" }, h("h3", {}, "Condições"),
     act.length ? h("div", { class: "chips" }, act.map(c => {
       const lv = clampN(Math.round(Number(d.conds[c.id])) || 1, 1, 6), dr = d.dur && d.dur[c.id];
       return h("span", { class: "cbtn on" }, swatch(condColor(c, d.conds[c.id])), c.n + (c.ex ? ` (nível ${lv})` : "") + (dr ? ` · ${dr} rod.` : ""));
@@ -708,34 +708,22 @@ const S = (tag, attrs) => {
 };
 const okImg = s => typeof s === "string" && s.startsWith("data:image/");
 const HEX = /^#[0-9a-f]{6}$/i;
-function parseSpotify(u) {
-  u = String(u || "").trim();
-  const m = u.match(/open\.spotify\.com\/(?:intl-[a-z]+\/)?(playlist|album|track|episode|show|artist)\/([A-Za-z0-9]+)/)
-    || u.match(/^spotify:(playlist|album|track|episode|show|artist):([A-Za-z0-9]+)$/);
-  return m ? { type: m[1], id: m[2] } : null;
-}
-
-let spotifyApi = null; const spotifyWait = [];
-function loadSpotifyApi(ok, fail) {
-  if (spotifyApi) { ok(spotifyApi); return; }
-  spotifyWait.push({ ok, fail });
-  if (document.getElementById("spotify-iframe-api")) return;
-  window.onSpotifyIframeApiReady = api => { spotifyApi = api; spotifyWait.splice(0).forEach(w => w.ok(api)); };
-  const sc = document.createElement("script");
-  sc.id = "spotify-iframe-api"; sc.src = "https://open.spotify.com/embed/iframe-api/v1"; sc.async = true;
-  sc.onerror = () => { sc.remove(); spotifyWait.splice(0).forEach(w => w.fail()); };
-  document.head.append(sc);
-  setTimeout(() => { if (!spotifyApi) spotifyWait.splice(0).forEach(w => w.fail()); }, 10000);
+const fmt1 = n => n.toFixed(1).replace(".", ",");
+const rollPirate = () => (Math.random() < 1 / 137000 ? { pirate: true } : {});
+function pirateImg() {
+  const im = h("img", { class: "pimg", src: "pirata.png", alt: "Token pirata" });
+  im.addEventListener("error", () => { if (!im.dataset.fb) { im.dataset.fb = "1"; im.src = "pirata.svg"; } });
+  return im;
 }
 const normTxt = s => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
 function tableScreen(tkey, tname, gm) {
   const base = `tables/${tkey}`;
+  if (gm) sess.set({ role: "master", table: { key: tkey, name: tname } }); else sess.set({ ...me, table: { key: tkey, name: tname } });
   let tokens = {}, online = {}, selected = null, closing = false, drag = null, lastW = 0, modal = null;
   let tool = "move", drawColor = "#e53935", preview = null, ruler = null;
-  let grid = null, draws = {}, round = 0, maps = {}, activeMap = null, mapUnsub = null, music = null, ro = null, srvOff = 0;
-  let mctl = null, mready = false, mapi = false, mfail = false, mloaded = "", gmUri = "", mpb = { paused: true, pos: 0, at: 0 }, mpub = null;
-  let audioOn = gm, lastApply = 0, musicInit = false, rulerT = null, lastShowData = null;
+  let grid = null, draws = {}, round = 0, maps = {}, activeMap = null, mapUnsub = null, ro = null;
+  let rulerT = null, lastShowData = null;
   let lastShow = null, lastPing = null, pingInit = false, showEl = null, lastCondJ = "";
   const caches = { sheets: {}, npcs: {}, bestiary: {} };
   const tokEls = {};
@@ -747,7 +735,7 @@ function tableScreen(tkey, tname, gm) {
   const ph = h("div", { class: "ph" }, gm ? "Nenhum mapa. Use “Mapas” para adicionar uma imagem." : "Aguardando o mestre colocar um mapa.");
   const fx = S("svg", { class: "fx" });
   const stage = h("div", { class: "stage" }, ph, img, fx, layer);
-  const sideSheets = h("div", { class: "btns" }), sideOnline = h("div", { class: "btns" }), musicBox = h("div");
+  const sideSheets = h("div", { class: "btns" }), sideOnline = h("div", { class: "btns" });
   const showBtn = h("button", { type: "button", class: "btn small hidden", style: "margin-top:8px", onclick: () => lastShowData && openShow(lastShowData) }, "🖼 Rever imagem do mestre");
   const bsearch = h("input", { type: "text", placeholder: "Pesquisar criatura…", oninput: () => drawBestiary() });
   const bres = h("div", { class: "btns", style: "margin-top:8px" });
@@ -758,19 +746,24 @@ function tableScreen(tkey, tname, gm) {
   img.addEventListener("load", () => drawFx());
 
   /* ---------- saída ---------- */
+  const clearPaths = key => ({
+    [`${base}/tokens/p_${key}/conds`]: null, [`${base}/tokens/p_${key}/dur`]: null,
+    [`sheets/${key}/conds`]: null, [`sheets/${key}/dur`]: null });
   const leave = async () => {
     if (gm) {
-      if (!confirm("Fechar a mesa? Os jogadores serão removidos, mas mapas, tokens e desenhos ficam salvos para a próxima sessão.")) return;
+      if (!confirm("Fechar a mesa? Os jogadores serão removidos (e perdem as condições), mas mapas, tokens e desenhos ficam salvos para a próxima sessão.")) return;
       closing = true;
-      try { await update(ref(db), { [`${base}/meta/open`]: false, [`${base}/online`]: null }); } catch (e) { err(e); }
+      const up = { [`${base}/meta/open`]: false, [`${base}/online`]: null };
+      Object.entries(tokens).forEach(([id, t]) => { if (t && t.kind === "player") Object.assign(up, clearPaths(id.slice(2))); });
+      try { await update(ref(db), up); } catch (e) { err(e); }
       masterMenu();
     } else {
       closing = true;
-      try { await remove(ref(db, `${base}/online/${me.key}`)); } catch (e) {}
+      try { await update(ref(db), { [`${base}/online/${me.key}`]: null, ...clearPaths(me.key) }); } catch (e) {}
       playerMenu(me.name);
     }
   };
-  const kick = key => update(ref(db), { [`${base}/online/${key}`]: null, [`${base}/kicks/${key}`]: Date.now() }).catch(err);
+  const kick = key => update(ref(db), { [`${base}/online/${key}`]: null, [`${base}/kicks/${key}`]: Date.now(), ...clearPaths(key) }).catch(err);
 
   /* ---------- ferramentas ---------- */
   const toolBtns = {};
@@ -803,10 +796,18 @@ function tableScreen(tkey, tname, gm) {
   };
   layer.addEventListener("pointerup", endDraw); layer.addEventListener("pointercancel", endDraw);
 
-  function shapeEls(d, W, H) {
+  function shapeEls(d, W, H, cs, unit) {
     const x1 = d.x1 * W, y1 = d.y1 * H, x2 = d.x2 * W, y2 = d.y2 * H, c = HEX.test(d.color || "") ? d.color : "#e53935";
     if (d.kind === "line") return [S("line", { x1, y1, x2, y2, stroke: c, "stroke-width": 4, "stroke-linecap": "round" })];
-    if (d.kind === "circle") return [S("circle", { cx: x1, cy: y1, r: Math.hypot(x2 - x1, y2 - y1), fill: c, "fill-opacity": 0.25, stroke: c, "stroke-width": 3 })];
+    if (d.kind === "circle") {
+      const r = Math.hypot(x2 - x1, y2 - y1), cells = r / cs;
+      const t = S("text", { x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 8, "text-anchor": "middle", fill: "#fff", stroke: "#000", "stroke-width": 3,
+        "paint-order": "stroke", "font-size": 13, "font-weight": "bold" });
+      t.textContent = `Raio: ${fmt1(cells * unit)} m (${fmt1(cells)} casas)`;
+      return [S("circle", { cx: x1, cy: y1, r, fill: c, "fill-opacity": 0.25, stroke: c, "stroke-width": 3 }),
+        S("line", { x1, y1, x2, y2, stroke: "#fff", "stroke-width": 2, "stroke-dasharray": "6 5", "stroke-linecap": "round" }),
+        S("circle", { cx: x1, cy: y1, r: 4, fill: "#fff" }), t];
+    }
     if (d.kind === "cone") {
       const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1, px = -dy / L, py = dx / L;
       return [S("polygon", { points: `${x1},${y1} ${x2 + px * L / 2},${y2 + py * L / 2} ${x2 - px * L / 2},${y2 - py * L / 2}`,
@@ -825,8 +826,8 @@ function tableScreen(tkey, tname, gm) {
       for (let i = 1; i < cols; i++) els.push(S("line", { x1: i * cs, y1: 0, x2: i * cs, y2: H, ...st }));
       for (let y = cs; y < H; y += cs) els.push(S("line", { x1: 0, y1: y, x2: W, y2: y, ...st }));
     }
-    Object.values(draws || {}).forEach(d => { if (d) els.push(...shapeEls(d, W, H)); });
-    if (preview && preview.kind !== "ruler") els.push(...shapeEls({ ...preview, color: drawColor }, W, H));
+    Object.values(draws || {}).forEach(d => { if (d) els.push(...shapeEls(d, W, H, cs, unit)); });
+    if (preview && preview.kind !== "ruler") els.push(...shapeEls({ ...preview, color: drawColor }, W, H, cs, unit));
     const r = preview && preview.kind === "ruler" ? preview : ruler;
     if (r) {
       const x1 = r.x1 * W, y1 = r.y1 * H, x2 = r.x2 * W, y2 = r.y2 * H, cells = Math.hypot(x2 - x1, y2 - y1) / cs;
@@ -864,7 +865,9 @@ function tableScreen(tkey, tname, gm) {
       el.style.left = clampN(Number(t.x) || 0.5, 0, 1) * 100 + "%";
       el.style.top = clampN(Number(t.y) || 0.5, 0, 1) * 100 + "%";
       el.firstChild.style.background = col; el.firstChild.style.color = ink(col);
-      el.firstChild.textContent = String(t.name || "?")[0].toUpperCase();
+      if (t.pirate) {
+        if (el.dataset.p !== "1") { el.dataset.p = "1"; el.firstChild.replaceChildren(pirateImg()); }
+      } else { el.dataset.p = ""; el.firstChild.textContent = String(t.name || "?")[0].toUpperCase(); }
       el.children[1].textContent = t.name || "";
       renderDots(el.children[2], t.conds);
       el.classList.toggle("canmove", canMove(t)); el.classList.toggle("sel", selected === id);
@@ -949,7 +952,7 @@ function tableScreen(tkey, tname, gm) {
     const size = h("input", { type: "range", min: "2", max: "20", step: "0.5", value: "5" });
     const create = () => {
       const id = "c_" + Date.now().toString(36);
-      set(ref(db, `${base}/tokens/${id}`), { kind: "custom", name: name.value.trim() || "Token", color, size: Number(size.value), x: 0.5, y: 0.5 })
+      set(ref(db, `${base}/tokens/${id}`), { kind: "custom", ...rollPirate(), name: name.value.trim() || "Token", color, size: Number(size.value), x: 0.5, y: 0.5 })
         .then(closeModal).catch(err);
     };
     openModal("Novo token", h("div", {},
@@ -991,7 +994,7 @@ function tableScreen(tkey, tname, gm) {
   function showSheet(kind, key) {
     const live = () => {
       const d = (kind === "npc" ? caches.npcs : caches.sheets)[key];
-      return d ? sheetView(d, (kind === "npc" ? "npcs/" : "sheets/") + key) : h("div", {}, "Ficha não encontrada.");
+      return d ? sheetView(d, (kind === "npc" ? "npcs/" : "sheets/") + key, false, true) : h("div", {}, "Ficha não encontrada.");
     };
     const d = (kind === "npc" ? caches.npcs : caches.sheets)[key];
     openModal(d ? d.name : key, live(), live);
@@ -1035,7 +1038,7 @@ function tableScreen(tkey, tname, gm) {
     const n = Object.values(tokens).filter(t => t && t.bkey === key).length;
     const k = Object.keys(tokens).length;
     const nm = String(c.name || key), id = "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
-    set(ref(db, `${base}/tokens/${id}`), { kind: "custom", bkey: key, name: n ? `${nm.slice(0, 16)} ${n + 1}` : nm.slice(0, 20), color: "#b71c1c", size: 5,
+    set(ref(db, `${base}/tokens/${id}`), { kind: "custom", ...rollPirate(), bkey: key, name: n ? `${nm.slice(0, 16)} ${n + 1}` : nm.slice(0, 20), color: "#b71c1c", size: 5,
       x: 0.12 + (k % 8) * 0.1, y: Math.min(0.9, 0.15 + Math.floor(k / 8) * 0.14) })
       .then(() => toast(`${nm} adicionado ao mapa.`, true)).catch(err);
   }
@@ -1137,116 +1140,6 @@ function tableScreen(tkey, tname, gm) {
     try { const s = await get(ref(db, "notes/" + tkey)); ta.value = s.val() || ""; loaded = true; ta.disabled = false; ta.focus(); } catch (e) { err(e); }
   }
 
-  /* ---------- música ---------- */
-  const sNow = () => Date.now() + srvOff;
-  const uriOf = m => {
-    const u = m && (m.uri || (m.type && m.id ? `spotify:${m.type}:${m.id}` : ""));
-    return /^spotify:(playlist|album|track|episode|show|artist):[A-Za-z0-9]+$/.test(u || "") ? u : "";
-  };
-  const expectedPos = () => (music.playing ? (Number(music.pos) || 0) + Math.max(0, sNow() - (Number(music.at) || sNow())) / 1000 : Number(music.pos) || 0);
-  function startMusic(p) {
-    set(ref(db, `${base}/music`), { uri: `spotify:${p.type}:${p.id}`, playing: false, pos: 0, at: sNow(), track: null })
-      .then(() => toast("Playlist colocada para todos. Aperte play no player.", true)).catch(err);
-  }
-  function destroyMusic() {
-    if (mctl) { try { mctl.destroy(); } catch (e) {} }
-    mctl = null; mready = false; mapi = false; mfail = false; mloaded = ""; gmUri = ""; mpb = { paused: true, pos: 0, at: 0 }; mpub = null;
-  }
-  function fallbackIframe(uri) {
-    const m = /^spotify:([a-z]+):(.+)$/.exec(uri);
-    musicBox.replaceChildren(h("iframe", { src: `https://open.spotify.com/embed/${m[1]}/${m[2]}`, width: "100%", height: "352", frameborder: "0",
-      allow: "autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture", style: "border:0;border-radius:12px" }),
-      h("div", { class: "muted", style: "margin-top:6px" }, "Não foi possível sincronizar a música neste aparelho. Aperte play no player."));
-  }
-  function ensureMusic() {
-    const uri = uriOf(music);
-    if (!uri) { destroyMusic(); musicBox.replaceChildren(h("div", { class: "muted" }, "Nenhuma música.")); return; }
-    if (mfail) { fallbackIframe(uri); return; }
-    if (!mctl && !mapi) { initMusic(uri); return; }
-    applyMusic(false);
-  }
-  function initMusic(uri) {
-    mapi = true;
-    const mount = h("div");
-    const sound = !gm && h("button", { type: "button", class: "btn small primary", style: "margin-bottom:8px", onclick: () => {
-      audioOn = true; sound.textContent = "🔊 Som ativado"; applyMusic(true); } }, "🔊 Ativar som");
-    musicBox.replaceChildren(sound, h("div", { class: "muted", style: "margin-bottom:8px" },
-      gm ? "Use o player abaixo: todos acompanham." : "Para ouvir inteira, entre no Spotify neste navegador."), mount);
-    loadSpotifyApi(api => {
-      if (!mapi || closing) return;
-      api.createController(mount, { width: "100%", height: "352", uri }, c => {
-        mctl = c; mloaded = uri; gmUri = uri;
-        c.addListener("ready", () => { mready = true; applyMusic(false); });
-        c.addListener("playback_update", e => onPlayback((e && e.data) || {}));
-        c.addListener("playback_started", e => onTrack((e && e.data) || {}));
-      });
-    }, () => { mapi = false; mfail = true; const u = uriOf(music); if (u) fallbackIframe(u); });
-  }
-  function publishMusic(playing, pos) {
-    mpub = { playing, pos, at: Date.now() };
-    update(ref(db, `${base}/music`), { playing, pos, at: sNow() }).catch(() => {});
-  }
-  function onPlayback(d) {
-    const pos = (Number(d.position) || 0) / 1000, paused = !!d.isPaused, now = Date.now();
-    mpb = { paused, pos, at: now };
-    if (gm) {
-      const exp = mpub ? (mpub.playing ? mpub.pos + (now - mpub.at) / 1000 : mpub.pos) : -1e9;
-      if (!mpub || mpub.playing === paused || Math.abs(pos - exp) > 2.5 || now - mpub.at > 12000) publishMusic(!paused, pos);
-    } else if (now - lastApply > 2500) { lastApply = now; applyMusic(false); }
-  }
-  function onTrack(d) {
-    const u = d.playingURI || d.uri || "";
-    if (gm && /^spotify:(track|episode):[A-Za-z0-9]+$/.test(u)) {
-      mpub = { playing: true, pos: 0, at: Date.now() };
-      update(ref(db, `${base}/music`), { track: u, playing: true, pos: 0, at: sNow() }).catch(() => {});
-    }
-  }
-  function applyMusic(gesture) {
-    if (!mctl || !mready || !music) return;
-    const uri = uriOf(music); if (!uri) return;
-    if (gm) { if (gmUri !== uri) { gmUri = uri; try { mctl.loadUri(uri); } catch (e) {} } return; }
-    const target = /^spotify:(track|episode):[A-Za-z0-9]+$/.test(music.track || "") ? music.track : uri;
-    if (mloaded !== target) {
-      mloaded = target; mpb = { paused: true, pos: 0, at: Date.now() };
-      try { mctl.loadUri(target); } catch (e) {}
-      if (music.playing && audioOn) setTimeout(() => {
-        try { mctl.play(); } catch (e) {}
-        setTimeout(() => { try { mctl.seek(expectedPos()); } catch (e) {} }, 1200);
-      }, 1000);
-      return;
-    }
-    if (!audioOn) return;
-    const cur = mpb.paused ? mpb.pos : mpb.pos + (Date.now() - mpb.at) / 1000, exp = expectedPos();
-    if (music.playing) {
-      if (mpb.paused) { try { if (gesture || !mpb.pos) mctl.play(); else mctl.resume(); } catch (e) {} }
-      if (Math.abs(cur - exp) > 3) { try { mctl.seek(exp); } catch (e) {} }
-    } else if (!mpb.paused) { try { mctl.pause(); } catch (e) {} }
-  }
-
-  async function musicModal() {
-    const url = h("input", { type: "text", placeholder: "Link do Spotify (playlist, álbum ou música)" });
-    const nm = h("input", { type: "text", maxlength: "40", placeholder: "Nome para salvar na sua lista" });
-    const box = h("div"), msg = h("div", { class: "err" });
-    let saved = {};
-    const draw = () => box.replaceChildren(...Object.entries(saved).map(([id, p]) => h("div", { class: "row", style: "margin-bottom:6px" },
-      h("button", { class: "btn small", style: "flex:1;text-align:left", onclick: () => startMusic(p) }, "▶ " + (p.name || id)),
-      h("button", { class: "btn small danger", onclick: async () => { await remove(ref(db, "playlists/" + id)).catch(err); load(); } }, "×"))));
-    const load = async () => { try { saved = (await get(ref(db, "playlists"))).val() || {}; draw(); } catch (e) {} };
-    const parsed = () => { const p = parseSpotify(url.value); msg.textContent = p ? "" : "Link do Spotify inválido."; return p; };
-    openModal("Música da mesa", h("div", {},
-      h("div", { class: "field" }, h("label", {}, "Link do Spotify"), url),
-      h("div", { class: "actions", style: "margin-bottom:12px" },
-        h("button", { class: "btn primary", onclick: () => { const p = parsed(); if (p) startMusic(p); } }, "Tocar para todos"),
-        h("button", { class: "btn", onclick: () => set(ref(db, `${base}/music`), null).catch(err) }, "Parar")),
-      h("div", { class: "field" }, h("label", {}, "Salvar na minha lista de playlists"), nm,
-        h("button", { class: "btn small", style: "margin-top:8px", onclick: async () => {
-          const p = parsed(); if (!p) return; if (!nm.value.trim()) { msg.textContent = "Dê um nome para salvar."; return; }
-          await set(ref(db, "playlists/p" + Date.now().toString(36)), { ...p, name: nm.value.trim() }).catch(err); nm.value = ""; load(); } }, "Salvar")),
-      msg, h("h3", { style: "margin:14px 0 8px" }, "Minhas playlists"), box,
-      h("div", { class: "muted", style: "margin-top:10px" }, "Você controla play, pausa e faixas no player da mesa, e os jogadores acompanham. Para ouvir inteiras, cada pessoa precisa estar logada no Spotify neste navegador, e as playlists precisam ser públicas.")));
-    load();
-  }
-
   /* ---------- barras ---------- */
   const tbar = h("div", {},
     h("div", { class: "tbar" }, h("div", { class: "ttl" }, "Mesa: " + tname), roundLbl,
@@ -1262,7 +1155,6 @@ function tableScreen(tkey, tname, gm) {
       h("button", { class: "btn small", onclick: mapsModal }, "Mapas"),
       h("button", { class: "btn small", onclick: gridModal }, "Grade"),
       h("button", { class: "btn small", onclick: showImageModal }, "Imagem p/ todos"),
-      h("button", { class: "btn small", onclick: musicModal }, "Música"),
       h("button", { class: "btn small", onclick: notesModal }, "Notas")));
 
   /* ---------- montagem ---------- */
@@ -1272,10 +1164,9 @@ function tableScreen(tkey, tname, gm) {
       h("div", { class: "card" }, h("h3", {}, "Fichas"), sideSheets, showBtn),
       h("div", { class: "card" }, h("h3", {}, "Online"), sideOnline),
       gm && h("div", { class: "card" }, h("h3", {}, "Bestiário"), bsearch, bres),
-      h("div", { class: "card" }, h("h3", {}, "Condições"), condList()),
-      h("div", { class: "card" }, h("h3", {}, "Música"), musicBox)))));
-  subs.push(closeModal, closeShow, destroyMusic, () => { if (ro) ro.disconnect(); });
-  setTool("move"); ensureMusic(); drawOnline(); if (gm) drawBestiary();
+      h("div", { class: "card" }, h("h3", {}, "Condições"), condList())))));
+  subs.push(closeModal, closeShow, () => { if (ro) ro.disconnect(); });
+  setTool("move"); drawOnline(); if (gm) drawBestiary();
 
   /* ---------- tempo real ---------- */
   listen(`${base}/meta`, v => {
@@ -1300,12 +1191,6 @@ function tableScreen(tkey, tname, gm) {
     mapUnsub = onValue(ref(db, `mapsData/${tkey}/${activeMap}`), s => { const d = s.val(); setMap(d && d.data); }, () => {});
     subs.push(mapUnsub);
   });
-  listen(".info/serverTimeOffset", v => { srvOff = Number(v) || 0; });
-  listen(`${base}/music`, v => {
-    music = v;
-    if (gm && !musicInit) { musicInit = true; if (v && v.playing) update(ref(db, `${base}/music`), { playing: false }).catch(() => {}); }
-    ensureMusic();
-  });
   listen(`shows/${tkey}`, v => {
     lastShowData = v; showBtn.classList.toggle("hidden", !v);
     if (!v) { closeShow(); lastShow = null; return; }
@@ -1322,10 +1207,14 @@ function tableScreen(tkey, tname, gm) {
     remove(ref(db, `${base}/kicks/${me.key}`)).catch(() => {}).then(() => {
       listen(`${base}/kicks/${me.key}`, v => { if (v && !closing) { closing = true; toast("Você foi removido da mesa pelo mestre."); playerMenu(me.name); } });
     });
-    set(ref(db, `${base}/online/${me.key}`), me.name).catch(() => {});
-    onDisconnect(ref(db, `${base}/online/${me.key}`)).remove().catch(() => {});
+    const onlineRef = ref(db, `${base}/online/${me.key}`);
+    const goOnline = () => { if (closing) return; set(onlineRef, me.name).catch(() => {}); onDisconnect(onlineRef).remove().catch(() => {}); };
+    listen(".info/connected", v => { if (v === true) goOnline(); });
+    const onVis = () => { if (!document.hidden) goOnline(); };
+    document.addEventListener("visibilitychange", onVis);
+    subs.push(() => document.removeEventListener("visibilitychange", onVis));
     get(ref(db, `${base}/tokens/${id}`)).then(s => {
-      if (!s.exists()) set(ref(db, `${base}/tokens/${id}`), { kind: "player", name: me.name, color: colorFor(me.key), size: 5,
+      if (!s.exists()) set(ref(db, `${base}/tokens/${id}`), { kind: "player", ...rollPirate(), name: me.name, color: colorFor(me.key), size: 5,
         x: 0.1 + Math.random() * 0.8, y: 0.1 + Math.random() * 0.8 }).catch(() => {});
     }).catch(() => {});
   }
@@ -1337,9 +1226,27 @@ if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
 }
 (async function start() {
   const s = sess.get();
-  if (db && s && s.role === "master") { masterMenu(); return; }
+  if (db && s && s.role === "master") {
+    if (s.table && s.table.key) {
+      try {
+        const m = await get(ref(db, `tables/${s.table.key}/meta`));
+        if (m.exists() && m.val().open !== false) { me = { role: "master" }; startAlerts(); tableScreen(s.table.key, m.val().name || s.table.name, true); return; }
+      } catch (e) {}
+    }
+    masterMenu(); return;
+  }
   if (db && s && s.role === "player" && s.name) {
-    try { const snap = await get(ref(db, "sheets/" + slug(s.name))); if (snap.exists()) { playerMenu(snap.val().name || s.name); return; } } catch (e) {}
+    try {
+      const snap = await get(ref(db, "sheets/" + slug(s.name)));
+      if (snap.exists()) {
+        const nm = snap.val().name || s.name;
+        if (s.table && s.table.key) {
+          const m = await get(ref(db, `tables/${s.table.key}/meta`));
+          if (m.exists() && m.val().open !== false) { me = { role: "player", key: slug(nm), name: nm }; tableScreen(s.table.key, m.val().name || s.table.name, false); return; }
+        }
+        playerMenu(nm); return;
+      }
+    } catch (e) {}
   }
   loginScreen();
 })();
