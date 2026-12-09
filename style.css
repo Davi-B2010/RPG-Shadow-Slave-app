@@ -159,3 +159,49 @@ input[type=radio]{accent-color:var(--red2)}
 /* token pirata */
 .token .dot{overflow:hidden}
 .pimg{width:100%;height:100%;display:block;object-fit:cover;border-radius:50%}
+
+/* retrato e avatares */
+.avatar{border-radius:50%;object-fit:cover;flex:none;border:1px solid var(--line);vertical-align:middle;margin-right:8px}
+.avatar.ph{display:inline-block;text-align:center;background:#2a0508;color:#ff8a93;font-weight:bold;font-size:.8em}
+.btn.withav{display:flex;align-items:center}
+.sh{display:flex;gap:14px;align-items:flex-start}
+.portrait{width:96px;height:96px;border-radius:12px;object-fit:cover;border:2px solid var(--red);flex:none}
+.shinfo{flex:1;min-width:0}
+.notes-ta{min-height:140px}
+
+/* painel do grupo */
+.pm{padding:8px 0;border-bottom:1px dashed #2c1216}
+.pm:last-child{border:0}
+.pm.away{opacity:.55}
+.tagaway{font-size:.75em;color:var(--muted);margin-left:6px}
+.mb{position:relative;height:16px;border:1px solid var(--line);border-radius:8px;background:#0e0809;overflow:hidden;margin-top:4px}
+.mb .f{height:100%}
+.mb.hp .f{background:linear-gradient(90deg,#7d0810,#e11d2e)}
+.mb.san .f{background:linear-gradient(90deg,#3a2a7a,#8a6bff)}
+.mb.ess .f{background:linear-gradient(90deg,#0a4a6a,#35b6ff)}
+.mb span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:.72em;text-shadow:0 0 3px #000}
+.cdotl{display:inline-flex;align-items:center;font-size:.75em;margin-right:8px}
+.cdotl .swatch{width:10px;height:10px;margin-right:4px}
+
+/* modo offline */
+.offbar{position:fixed;top:0;left:0;right:0;z-index:200;background:#3a0c12;border-bottom:1px solid #ff4d5a;text-align:center;font-size:.85em;padding:calc(6px + env(safe-area-inset-top,0px)) 10px 6px}
+
+/* zoom, mini-mapa e medidor de movimento */
+.stagewrap{position:relative;touch-action:none}
+.stage{transform-origin:0 0}
+.mini{position:absolute;left:8px;bottom:8px;width:120px;border:2px solid var(--red);border-radius:8px;overflow:hidden;background:#050304;z-index:5;touch-action:none;box-shadow:0 2px 10px rgba(0,0,0,.6)}
+.mini img{display:block;width:100%;height:100%;object-fit:fill;opacity:.85}
+.mini .vp{position:absolute;border:2px solid #fff;background:rgba(255,255,255,.14);box-sizing:border-box}
+.mvlbl{position:absolute;transform:translate(-50%,-190%);background:rgba(0,0,0,.85);color:#fff;border:1px solid #ff4d5a;border-radius:6px;padding:2px 8px;font-size:clamp(10px,1.7cqw,14px);white-space:nowrap;pointer-events:none;display:none;z-index:6}
+.paintpulse{animation:ppulse 3.2s ease-in-out infinite}
+@keyframes ppulse{0%,100%{opacity:1}50%{opacity:.6}}
+
+/* tabela de fragmentos de alma */
+.ftabwrap{overflow-x:auto;margin-bottom:12px}
+.ftab{border-collapse:collapse;width:100%;min-width:560px;font-size:.9em}
+.ftab th,.ftab td{border:1px solid var(--line);padding:6px 8px;text-align:center}
+.ftab th{background:#1e1114;color:#ffd9dc}
+.ftab td.zero{color:var(--muted)}
+.ftab thead th:first-child,.ftab tbody th{text-align:left}
+.fsel{width:100%;background:#0e0809;border:1px solid var(--line);border-radius:8px;padding:10px 12px;color:var(--text)}
+.msgov{z-index:90}
