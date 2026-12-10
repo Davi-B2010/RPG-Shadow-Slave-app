@@ -1,4 +1,4 @@
-const CACHE = "shadow-slave-v6";
+const CACHE = "shadow-slave-v7";
 const SHELL = ["./", "./index.html", "./style.css", "./app.js", "./firebase-config.js",
   "./manifest.webmanifest", "./icon.svg", "./icon-192.png", "./icon-512.png", "./title.png", "./pirata.svg"];
 
@@ -26,12 +26,4 @@ self.addEventListener("fetch", e => {
       return res;
     }).catch(() => caches.match(req).then(r => r || caches.match("./index.html")))
   );
-});
-// Toque na notificação: volta para o app.
-self.addEventListener("notificationclick", e => {
-  e.notification.close();
-  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(cs => {
-    for (const c of cs) { if ("focus" in c) return c.focus(); }
-    return self.clients.openWindow("./");
-  }));
 });

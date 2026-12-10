@@ -130,68 +130,6 @@ const findIdx = (txt, alias) => { const t = normTxt(txt); for (let i = 0; i < al
 const fragmentsFor = (rankIdx, classIdx, coreIdx = 0) => (rankIdx < 0 || classIdx < 0 || rankIdx < coreIdx ? 0 : (classIdx + 1) * 2 ** (rankIdx - coreIdx));
 const creatureFragments = c => { const t = (c.rank || "") + " " + (c.class || ""); return fragmentsFor(findIdx(t, RANK_ALIAS), findIdx(t, CLASS_ALIAS)); };
 
-/* ============ Caixa de mensagens (notificações e segredos do mestre) ============ */
-let inboxUnsub = null, inboxData = {}, inboxSeen = new Set(), inboxReady = false, inboxKey = null, inboxHook = null;
-const lastRead = k => Number(store.get("read_" + k)) || 0;
-function sysNotify(title, body, tag) {
-  try {
-    if (!("Notification" in window) || Notification.permission !== "granted") return;
-    const opts = { body, icon: "icon-192.png", badge: "icon-192.png", tag, vibrate: [200, 100, 200] };
-    if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
-      navigator.serviceWorker.getRegistration().then(r => { if (r) r.showNotification(title, opts); else new Notification(title, opts); }).catch(() => {});
-    } else new Notification(title, opts);
-  } catch (e) {}
-}
-function showMessage(m, id) {
-  const secret = m.kind === "secret", title = secret ? "🔒 Segredo do mestre" : "🔔 Mensagem do mestre";
-  const el = h("div", { class: "overlay show msgov" }, h("div", { class: "modal" },
-    h("div", { class: "mhead" }, h("b", {}, m.title ? `${title}: ${m.title}` : title), h("button", { class: "x", "aria-label": "Fechar", onclick: () => el.remove() }, "×")),
-    h("div", { class: "mbody" }, m.text && h("div", { class: "pre", style: "margin-bottom:10px" }, m.text),
-      typeof m.image === "string" && m.image.startsWith("data:image/") && h("img", { class: "showimg", src: m.image, alt: "" }))));
-  document.body.append(el);
-}
-function deliverMessage(id, m) {
-  const secret = m.kind === "secret";
-  store.set("read_" + inboxKey, Math.max(lastRead(inboxKey), Number(m.t) || 0));
-  showMessage(m, id);
-  toast((secret ? "🔒 Segredo do mestre" : "🔔 Mensagem do mestre") + (m.text ? ": " + String(m.text).slice(0, 80) : ""), true);
-  if (document.hidden) sysNotify(secret ? "Segredo do mestre" : "Mensagem do mestre", secret ? "Você recebeu um segredo. Abra o app para ler." : String(m.text || "").slice(0, 200), id);
-}
-function startInbox(key) {
-  if (!db || (inboxUnsub && inboxKey === key)) return;
-  stopInbox(); inboxKey = key;
-  inboxUnsub = onValue(ref(db, `inbox/${key}`), s => {
-    inboxData = s.val() || {};
-    const fresh = [];
-    for (const [id, m] of Object.entries(inboxData)) {
-      if (!inboxSeen.has(id)) { inboxSeen.add(id); if (inboxReady || (Number(m.t) || 0) > lastRead(key)) fresh.push([id, m]); }
-    }
-    inboxReady = true;
-    fresh.sort((a, b) => (Number(a[1].t) || 0) - (Number(b[1].t) || 0)).forEach(([id, m]) => deliverMessage(id, m));
-    if (inboxHook) inboxHook();
-  }, () => {});
-}
-function stopInbox() { if (inboxUnsub) inboxUnsub(); inboxUnsub = null; inboxData = {}; inboxSeen.clear(); inboxReady = false; inboxKey = null; }
-function inboxList(key, onChange) {
-  const ids = Object.keys(inboxData).sort((a, b) => (Number(inboxData[b].t) || 0) - (Number(inboxData[a].t) || 0));
-  if (!ids.length) return h("div", { class: "muted" }, "Nenhuma mensagem.");
-  return h("div", {}, ids.map(id => {
-    const m = inboxData[id];
-    return h("div", { class: "li" },
-      h("div", { class: "muted" }, (m.kind === "secret" ? "🔒 Segredo" : "🔔 Mensagem") + " · " + new Date(Number(m.t) || 0).toLocaleString("pt-BR")),
-      m.title && h("b", {}, m.title), m.text && h("div", { class: "pre" }, m.text),
-      typeof m.image === "string" && m.image.startsWith("data:image/") && h("img", { class: "cimg", src: m.image, alt: "" }),
-      h("button", { type: "button", class: "btn small danger", onclick: () => remove(ref(db, `inbox/${key}/${id}`)).then(() => onChange && onChange()).catch(() => {}) }, "Apagar"));
-  }));
-}
-function inboxScreen() {
-  const box = h("div");
-  screen(header(), h("div", { class: "page" }, h("h2", {}, "Mensagens do mestre"), box,
-    h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => playerMenu(me.name) }, "← Voltar"))));
-  const draw = () => box.replaceChildren(inboxList(me.key, draw));
-  inboxHook = draw; subs.push(() => { inboxHook = null; }); draw();
-}
-
 /* ============ Esquema da ficha ============ */
 const ATTRS = [["forca", "Força"], ["inteligencia", "Inteligência"], ["sabedoria", "Sabedoria"], ["carisma", "Carisma"],
   ["furtividade", "Furtividade"], ["resistencia", "Resistência"], ["agilidade", "Agilidade"]];
@@ -556,33 +494,6 @@ function fragmentsScreen() {
   listen("bestiary", v => { best = v || {}; drawList(); });
 }
 
-/* ============ Enviar notificação (painel do mestre) ============ */
-function notifyCard() {
-  const ta = h("textarea", { rows: "3", placeholder: "Digite a mensagem…" }), list = h("div", { class: "chips" }), msg = h("div", { class: "muted", style: "margin-top:6px" });
-  let sheets = {}; const picked = new Set();
-  const keys = () => Object.keys(sheets).sort((a, b) => String(sheets[a].name).localeCompare(String(sheets[b].name)));
-  const draw = () => {
-    const all = keys().length > 0 && picked.size === keys().length;
-    list.replaceChildren(h("button", { type: "button", class: "cbtn" + (all ? " on" : ""), onclick: () => { if (all) picked.clear(); else keys().forEach(k => picked.add(k)); draw(); } }, "Todos"),
-      ...keys().map(k => h("button", { type: "button", class: "cbtn" + (picked.has(k) ? " on" : ""), onclick: () => { if (picked.has(k)) picked.delete(k); else picked.add(k); draw(); } },
-        avatar(sheets[k].portraitThumb, sheets[k].name, 18), sheets[k].name || k)));
-  };
-  const send = async () => {
-    const text = ta.value.trim();
-    if (!text) { msg.textContent = "Digite a mensagem."; return; }
-    if (!picked.size) { msg.textContent = "Escolha pelo menos um jogador."; return; }
-    const up = {}, id = "n" + Date.now().toString(36);
-    picked.forEach(k => { up[`inbox/${k}/${id}`] = { kind: "notif", text, t: Date.now() }; });
-    try { await update(ref(db), up); msg.textContent = `Enviada para ${picked.size} jogador(es).`; ta.value = ""; }
-    catch (e) { msg.textContent = "Erro: " + e.message; }
-  };
-  const el = h("section", { class: "card" }, h("h3", {}, "Enviar Notificação"), ta,
-    h("div", { class: "muted", style: "margin:8px 0 4px" }, "Enviar para:"), list,
-    h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: send }, "Enviar")), msg,
-    h("div", { class: "muted", style: "margin-top:6px" }, "A mensagem chega ao celular dos jogadores enquanto o app estiver aberto (inclusive em segundo plano). Com o app totalmente fechado ela fica guardada e aparece quando ele for aberto."));
-  return { el, start: () => listen("sheets", v => { sheets = v || {}; draw(); }) };
-}
-
 /* ============ Avisos do mestre ============ */
 let alertsUnsub = null, alertsData = {}, alertsSeen = new Set(), alertsReady = false, alertBox = null;
 function startAlerts() {
@@ -614,8 +525,7 @@ function renderAlerts() {
 function masterMenu() {
   me = { role: "master" }; sess.set(me); startAlerts(); refreshMasterCache();
   alertBox = h("div"); renderAlerts();
-  const nc = notifyCard();
-  screen(header(), h("div", { class: "page" }, h("h2", {}, "Painel do Mestre"), nc.el, alertBox, h("div", { class: "menu" },
+  screen(header(), h("div", { class: "page" }, h("h2", {}, "Painel do Mestre"), alertBox, h("div", { class: "menu" },
     menuBtn("1 · Criar ficha de Player", () => sheetForm({ kind: "player", title: "Nova ficha de Player", submitLabel: "Criar ficha" })),
     menuBtn("2 · Criar ficha de NPC", () => sheetForm({ kind: "npc", title: "Nova ficha de NPC", submitLabel: "Criar ficha" })),
     menuBtn("3 · Criar mesa de jogo", createTableScreen),
@@ -624,9 +534,8 @@ function masterMenu() {
     menuBtn("6 · Bestiário", bestiaryMenu),
     menuBtn("7 · Backup das fichas", backupScreen),
     menuBtn("8 · Sair do modo Mestre", logout))));
-  nc.start();
 }
-function logout() { stopAlerts(); stopInbox(); sess.clear(); loginScreen(); }
+function logout() { stopAlerts(); sess.clear(); loginScreen(); }
 
 function backupScreen() {
   const st = h("div", { class: "muted", style: "margin-top:12px" });
@@ -864,17 +773,11 @@ function sheetPicker(mode) {
 
 /* ============ Jogador ============ */
 function playerMenu(name) {
-  me = { role: "player", key: slug(name), name }; sess.set(me); startInbox(me.key);
-  const notifOn = "Notification" in window && Notification.permission === "granted";
+  me = { role: "player", key: slug(name), name }; sess.set(me);
   screen(header(), h("div", { class: "page" }, h("h2", {}, "Olá, " + name), h("div", { class: "menu" },
     menuBtn("1 · Olhar ficha", playerSheet),
     menuBtn("2 · Entrar em uma mesa", joinScreen),
-    menuBtn("3 · Mensagens do mestre", inboxScreen),
-    menuBtn(notifOn ? "🔔 Notificações do celular ativadas" : "🔔 Ativar notificações do celular", () => {
-      if (!("Notification" in window)) { toast("Este navegador não permite notificações. No iPhone, instale o app na Tela de Início."); return; }
-      Notification.requestPermission().then(p => { toast(p === "granted" ? "Notificações ativadas." : "Permissão negada.", p === "granted"); playerMenu(me.name); });
-    }),
-    menuBtn("4 · Sair do modo jogador", logout))));
+    menuBtn("3 · Sair do modo jogador", logout))));
 }
 function playerSheet() {
   const box = h("div", {}, "Carregando…");
@@ -984,7 +887,7 @@ function tableScreen(tkey, tname, gm) {
   let tool = "move", drawColor = "#e53935", preview = null, ruler = null;
   let grid = null, draws = {}, round = 0, maps = {}, activeMap = null, mapUnsub = null, ro = null;
   let rulerT = null, lastShowData = null;
-  let party = {}, status = {}, paint = {}, brushPts = null, brushColor = "#ff7a1a", brushSize = 0.02, view = { z: 1, x: 0, y: 0 }, panStart = null, mvLbl = null, lastPartyJ = "";
+  let status = {}, paint = {}, brushPts = null, brushColor = "#ffd400", brushSize = 0.02, view = { z: 1, x: 0, y: 0 }, panStart = null;
   let lastShow = null, lastPing = null, pingInit = false, showEl = null, lastCondJ = "";
   const caches = { sheets: {}, npcs: {}, bestiary: {} };
   const tokEls = {};
@@ -999,8 +902,6 @@ function tableScreen(tkey, tname, gm) {
   const wrap = h("div", { class: "stagewrap" }, stage);
   const miniImg = h("img", { alt: "" }), miniVp = h("div", { class: "vp" }), mini = h("div", { class: "mini hidden" }, miniImg, miniVp);
   wrap.append(mini);
-  const sideParty = h("div", { class: "party" });
-  const inboxBtn = h("button", { type: "button", class: "btn small", onclick: () => openModal("Mensagens do mestre", inboxList(me.key), () => inboxList(me.key)) }, "Abrir mensagens");
   const sideSheets = h("div", { class: "btns" }), sideOnline = h("div", { class: "btns" });
   const showBtn = h("button", { type: "button", class: "btn small hidden", style: "margin-top:8px", onclick: () => lastShowData && openShow(lastShowData) }, "🖼 Rever imagem do mestre");
   const bsearch = h("input", { type: "text", placeholder: "Pesquisar criatura…", oninput: () => drawBestiary() });
@@ -1015,7 +916,7 @@ function tableScreen(tkey, tname, gm) {
   const clearPaths = key => ({
     [`${base}/tokens/p_${key}/conds`]: null, [`${base}/tokens/p_${key}/dur`]: null,
     [`sheets/${key}/conds`]: null, [`sheets/${key}/dur`]: null,
-    [`${base}/party/${key}`]: null, [`${base}/status/${key}`]: null });
+    [`${base}/status/${key}`]: null });
   const leave = async () => {
     if (gm) {
       if (!confirm("Fechar a mesa? Os jogadores serão removidos (e perdem as condições), mas mapas, tokens e desenhos ficam salvos para a próxima sessão.")) return;
@@ -1067,7 +968,7 @@ function tableScreen(tkey, tname, gm) {
   wrap.addEventListener("pointerdown", e => {
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (ptrs.size === 2) {
-      drag = null; preview = null; brushPts = null; panStart = null; mvHide();
+      drag = null; preview = null; brushPts = null; panStart = null;
       const c = pcenter(), r = wrap.getBoundingClientRect();
       pinch = { d0: c.d, z0: view.z, x0: view.x, y0: view.y, cx: c.x - r.left, cy: c.y - r.top }; drawFx();
     }
@@ -1084,18 +985,6 @@ function tableScreen(tkey, tname, gm) {
   }, true);
   const ptrUp = e => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null; };
   wrap.addEventListener("pointerup", ptrUp, true); wrap.addEventListener("pointercancel", ptrUp, true);
-
-  // medidor de movimento
-  const distM = (a, b) => {
-    const W = stage.clientWidth, H = stage.clientHeight, cols = grid ? clampN(Math.round(Number(grid.cols)) || 20, 2, 100) : 20;
-    const unit = grid && Number(grid.unit) > 0 ? Number(grid.unit) : 1.5;
-    return W ? Math.hypot((b.x - a.x) * W, (b.y - a.y) * H) / (W / cols) * unit : 0;
-  };
-  const mvShow = (p, txt) => {
-    if (!mvLbl) { mvLbl = h("div", { class: "mvlbl" }); layer.append(mvLbl); }
-    mvLbl.textContent = txt; mvLbl.style.left = p.x * 100 + "%"; mvLbl.style.top = p.y * 100 + "%"; mvLbl.style.display = "block";
-  };
-  function mvHide() { if (mvLbl) mvLbl.style.display = "none"; }
 
   const pt = e => {
     const r = layer.getBoundingClientRect();
@@ -1142,32 +1031,30 @@ function tableScreen(tkey, tname, gm) {
   layer.addEventListener("pointerup", endDraw); layer.addEventListener("pointercancel", endDraw);
 
   const toArr = v => (Array.isArray(v) ? v : Object.values(v || {}));
-  const lighten = (hex, f) => { const n = parseInt(hex.slice(1), 16), c = k => Math.round(((n >> k) & 255) + (255 - ((n >> k) & 255)) * f); return `rgb(${c(16)},${c(8)},${c(0)})`; };
   const pathD = (pts, W, H) => {
     if (pts.length === 1) return `M${pts[0][0] * W},${pts[0][1] * H} l0.01,0`;
     let d = `M${pts[0][0] * W},${pts[0][1] * H}`;
     for (let i = 1; i < pts.length - 1; i++) d += ` Q${pts[i][0] * W},${pts[i][1] * H} ${(pts[i][0] + pts[i + 1][0]) / 2 * W},${(pts[i][1] + pts[i + 1][1]) / 2 * H}`;
     const l = pts[pts.length - 1]; return d + ` L${l[0] * W},${l[1] * H}`;
   };
-  // três camadas: brilho suave, corpo com borda orgânica (ruído) e núcleo claro, para parecer tinta luminosa
+  // marca-texto: tinta bem transparente, com borda levemente irregular e um contorno suave (sem brilho)
   function paintEls(strokes, W, H) {
     if (!strokes.length) return [];
     const area = { filterUnits: "userSpaceOnUse", x: 0, y: 0, width: W, height: H };
-    const blur = (id, sd) => { const f = S("filter", { id, ...area }); f.append(S("feGaussianBlur", { stdDeviation: sd })); return f; };
+    const soft = S("filter", { id: "phalo", ...area }); soft.append(S("feGaussianBlur", { stdDeviation: W * 0.004 }));
     const rough = S("filter", { id: "prough", ...area });
     rough.append(S("feTurbulence", { type: "fractalNoise", baseFrequency: "0.03", numOctaves: "2", seed: "7", result: "n" }),
-      S("feDisplacementMap", { in: "SourceGraphic", in2: "n", scale: W * 0.012, xChannelSelector: "R", yChannelSelector: "G", result: "d" }),
-      S("feGaussianBlur", { in: "d", stdDeviation: 1.1 }));
-    const defs = S("defs"); defs.append(blur("phalo", W * 0.006), rough, blur("pcore", W * 0.0015));
-    const gH = S("g", { filter: "url(#phalo)", class: "paintpulse" }), gB = S("g", { filter: "url(#prough)" }), gC = S("g", { filter: "url(#pcore)" });
+      S("feDisplacementMap", { in: "SourceGraphic", in2: "n", scale: W * 0.01, xChannelSelector: "R", yChannelSelector: "G", result: "d" }),
+      S("feGaussianBlur", { in: "d", stdDeviation: 0.8 }));
+    const defs = S("defs"); defs.append(soft, rough);
+    const gH = S("g", { filter: "url(#phalo)" }), gB = S("g", { filter: "url(#prough)" });
     strokes.forEach(st => {
-      const c = HEX.test(st.c || "") ? st.c : "#ff7a1a", w = clampN(Number(st.w) || 0.02, 0.003, 0.08) * W, d = pathD(st.pts, W, H);
-      const b = { d, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round" };
-      gH.append(S("path", { ...b, stroke: c, "stroke-width": w * 1.9, opacity: 0.3 }));
-      gB.append(S("path", { ...b, stroke: c, "stroke-width": w, opacity: 0.55 }));
-      gC.append(S("path", { ...b, stroke: lighten(c, 0.55), "stroke-width": w * 0.42, opacity: 0.5 }));
+      const c = HEX.test(st.c || "") ? st.c : "#ffd400", w = clampN(Number(st.w) || 0.02, 0.003, 0.08) * W, d = pathD(st.pts, W, H);
+      const b = { d, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round", stroke: c };
+      gH.append(S("path", { ...b, "stroke-width": w * 1.35, opacity: 0.07 }));
+      gB.append(S("path", { ...b, "stroke-width": w, opacity: 0.2 }));
     });
-    return [defs, gH, gB, gC];
+    return [defs, gH, gB];
   }
   const undoPaint = () => {
     const es = Object.entries(paint).sort((a, b) => (Number(b[1] && b[1].t) || 0) - (Number(a[1] && a[1].t) || 0));
@@ -1250,13 +1137,11 @@ function tableScreen(tkey, tname, gm) {
       if (t.pirate) {
         if (el.dataset.p !== "1") { el.dataset.p = "1"; el.firstChild.replaceChildren(pirateImg()); }
       } else { el.dataset.p = ""; el.firstChild.textContent = String(t.name || "?")[0].toUpperCase(); }
-      el.children[1].textContent = (t.name || "") + (Number(t.moved) > 0 ? ` · ${fmt1(Number(t.moved))} m` : "");
+      el.children[1].textContent = t.name || "";
       renderDots(el.children[2], t.conds);
       el.classList.toggle("canmove", canMove(t)); el.classList.toggle("sel", selected === id);
     }
     for (const id of Object.keys(tokEls)) if (!seen[id]) { tokEls[id].remove(); delete tokEls[id]; if (selected === id) select(null); }
-    const pj = JSON.stringify(Object.entries(tokens).filter(([, t]) => t && t.kind === "player").map(([i, t]) => [i, t.conds || {}]));
-    if (pj !== lastPartyJ) { lastPartyJ = pj; drawParty(); }
     if (gm && selected && tokens[selected]) {
       const j = JSON.stringify([tokens[selected].conds || {}, tokens[selected].dur || {}]);
       if (j !== lastCondJ) { lastCondJ = j; drawConds(); }
@@ -1276,17 +1161,13 @@ function tableScreen(tkey, tname, gm) {
       if (!did) { if (Math.hypot((p.x - st.x) * stage.clientWidth, (p.y - st.y) * stage.clientHeight) < 4) return; did = true; }
       el.style.left = p.x * 100 + "%"; el.style.top = p.y * 100 + "%";
       Object.assign(tokens[id], p);
-      const seg = distM(st, p), prev = Number(tokens[id].moved) || 0;
-      mvShow(p, `${fmt1(seg)} m` + (prev ? ` · rodada: ${fmt1(prev + seg)} m` : ""));
       const now = Date.now(); if (now - lastW > 90) { lastW = now; update(ref(db, `${base}/tokens/${id}`), p).catch(() => {}); }
     });
     const end = e => {
-      if (drag !== id) return; drag = null; mvHide();
+      if (drag !== id) return; drag = null;
       if (!did) return;
-      const p = pt(e), seg = distM(st, p), prev = Number(tokens[id].moved) || 0, patch = { ...p };
-      Object.assign(tokens[id], p);
-      if (seg > 0.05) { patch.moved = Math.round((prev + seg) * 10) / 10; tokens[id].moved = patch.moved; }
-      update(ref(db, `${base}/tokens/${id}`), patch).catch(() => {});
+      const p = pt(e); Object.assign(tokens[id], p);
+      update(ref(db, `${base}/tokens/${id}`), p).catch(() => {});
     };
     el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
   }
@@ -1357,7 +1238,6 @@ function tableScreen(tkey, tname, gm) {
   /* ---------- rodadas ---------- */
   function nextRound() {
     const up = { [`${base}/round`]: round + 1 }, ended = [];
-    Object.entries(tokens).forEach(([id, t]) => { if (t && t.moved) up[`${base}/tokens/${id}/moved`] = null; });
     for (const [id, t] of Object.entries(tokens)) {
       for (const [cid, left0] of Object.entries((t && t.dur) || {})) {
         const left = (Number(left0) || 0) - 1, k = t.kind === "player" ? id.slice(2) : null, c = CONDS.find(x => x.id === cid);
@@ -1403,28 +1283,13 @@ function tableScreen(tkey, tname, gm) {
     }
     refreshModal();
   }
-  const miniBar = (pct, txt, cls) => h("div", { class: "mb " + cls }, h("div", { class: "f", style: `width:${clampN(pct, 0, 100)}%` }), h("span", {}, txt));
-  function drawParty() {
-    const keys = Object.keys(online).filter(k => online[k]).sort((a, b) => String(online[a]).localeCompare(String(online[b])));
-    sideParty.replaceChildren(...(keys.length ? keys.map(k => {
-      const p = party[k] || {}, tk = tokens["p_" + k], conds = (tk && tk.conds) || {}, away = !!status[k], act = CONDS.filter(c => conds[c.id]);
-      const nm = p.name || (typeof online[k] === "string" ? online[k] : k);
-      return h("div", { class: "pm" + (away ? " away" : "") },
-        h("div", { class: "row" }, avatar(p.thumb, nm, 28), h("b", { style: "flex:1" }, nm), away && h("span", { class: "tagaway" }, "💤 ausente")),
-        miniBar(p.hpt ? (p.hp || 0) / p.hpt * 100 : 0, `HP ${p.hp || 0}/${p.hpt || 0}`, "hp"),
-        miniBar(p.san === undefined ? 100 : p.san, `Sanidade ${p.san === undefined ? 100 : p.san}`, "san"),
-        p.esst ? miniBar((p.ess || 0) / p.esst * 100, `Essência ${p.ess || 0}/${p.esst}`, "ess") : null,
-        act.length ? h("div", { class: "chips", style: "margin-top:4px" }, act.map(c => h("span", { class: "cdotl", title: c.n }, swatch(condColor(c, conds[c.id])), c.n))) : null);
-    }) : [h("div", { class: "muted" }, "Ninguém online.")]));
-  }
   function drawOnline() {
     const es = Object.entries(online).filter(([, n]) => n);
     sideOnline.replaceChildren(...(es.length ? es.map(([k, n]) => { const nm = typeof n === "string" ? n : k; return h("div", { class: "row" },
-      avatar((party[k] || {}).thumb, nm, 22),
+      avatar((caches.sheets[k] || {}).portraitThumb, nm, 22),
       h("span", { style: "flex:1" }, nm, status[k] && h("span", { class: "tagaway" }, " 💤 ausente")),
       gm && h("button", { class: "btn small danger", onclick: () => { if (confirm("Expulsar " + nm + " da mesa?")) kick(k); } }, "Expulsar")); })
       : [h("div", { class: "muted" }, "Ninguém online.")]));
-    drawParty();
   }
   function showCond(c) {
     openModal(c.n, h("div", {},
@@ -1538,37 +1403,6 @@ function tableScreen(tkey, tname, gm) {
       h("div", { class: "muted" }, "A imagem aparece na tela de todos os jogadores da mesa.")));
   }
 
-  /* ---------- segredo privado (mestre) ---------- */
-  function secretModal() {
-    const title = h("input", { type: "text", maxlength: "60", placeholder: "Título (opcional)" });
-    const text = h("textarea", { rows: "4", placeholder: "Texto do segredo…" }), file = h("input", { type: "file", accept: "image/*" });
-    const msg = h("div", { class: "err" }), picked = new Set(), list = h("div", { class: "chips" });
-    const draw = () => list.replaceChildren(...Object.entries(caches.sheets).sort((a, b) => String(a[1].name).localeCompare(String(b[1].name))).map(([k, sh]) =>
-      h("button", { type: "button", class: "cbtn" + (picked.has(k) ? " on" : ""), onclick: () => { if (picked.has(k)) picked.delete(k); else picked.add(k); draw(); } },
-        avatar(sh.portraitThumb, sh.name, 18), (sh.name || k) + (online[k] ? " ●" : ""))));
-    draw();
-    const send = async () => {
-      msg.textContent = ""; const t = text.value.trim(), f = file.files[0];
-      if (!picked.size) { msg.textContent = "Escolha o jogador."; return; }
-      if (!t && !f) { msg.textContent = "Escreva um texto ou escolha uma imagem."; return; }
-      try {
-        const payload = { kind: "secret", t: Date.now() };
-        if (title.value.trim()) payload.title = title.value.trim();
-        if (t) payload.text = t;
-        if (f) payload.image = await fileToDataUrl(f, 900, 300000);
-        const up = {}, id = "s" + Date.now().toString(36);
-        picked.forEach(k => { up[`inbox/${k}/${id}`] = payload; });
-        await update(ref(db), up); toast(`Segredo enviado para ${picked.size} jogador(es).`, true); closeModal();
-      } catch (e) { msg.textContent = "Erro: " + e.message; }
-    };
-    openModal("Segredo privado", h("div", {},
-      h("div", { class: "muted", style: "margin-bottom:6px" }, "Só os jogadores escolhidos recebem. (● = online na mesa)"), list,
-      h("div", { class: "field", style: "margin-top:12px" }, h("label", {}, "Título"), title),
-      h("div", { class: "field" }, h("label", {}, "Texto"), text),
-      h("div", { class: "field" }, h("label", {}, "Imagem (opcional)"), file), msg,
-      h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: send }, "Enviar segredo"))));
-  }
-
   /* ---------- notas do mestre ---------- */
   async function notesModal() {
     let timer = null, loaded = false;
@@ -1604,7 +1438,6 @@ function tableScreen(tkey, tname, gm) {
       h("button", { class: "btn small", onclick: mapsModal }, "Mapas"),
       h("button", { class: "btn small", onclick: gridModal }, "Grade"),
       h("button", { class: "btn small", onclick: showImageModal }, "Imagem p/ todos"),
-      h("button", { class: "btn small", onclick: secretModal }, "Segredo"),
       h("button", { class: "btn small", onclick: notesModal }, "Notas")));
 
   /* ---------- montagem ---------- */
@@ -1612,9 +1445,7 @@ function tableScreen(tkey, tname, gm) {
     h("div", {}, wrap),
     h("aside", { class: "side" }, panel,
       h("div", { class: "card" }, h("h3", {}, "Fichas"), sideSheets, showBtn),
-      h("div", { class: "card" }, h("h3", {}, "Grupo"), sideParty),
       h("div", { class: "card" }, h("h3", {}, "Online"), sideOnline),
-      !gm && h("div", { class: "card" }, h("h3", {}, "Mensagens"), inboxBtn),
       gm && h("div", { class: "card" }, h("h3", {}, "Bestiário"), bsearch, bres),
       h("div", { class: "card" }, h("h3", {}, "Condições"), condList())))));
   subs.push(closeModal, closeShow, () => { if (ro) ro.disconnect(); });
@@ -1632,7 +1463,6 @@ function tableScreen(tkey, tname, gm) {
   listen(`${base}/grid`, v => { grid = v; drawFx(); });
   listen(`${base}/draws`, v => { draws = v || {}; drawFx(); });
   listen(`${base}/paint`, v => { paint = v || {}; drawFx(); });
-  listen(`${base}/party`, v => { party = v || {}; drawOnline(); });
   listen(`${base}/status`, v => { status = v || {}; drawOnline(); });
   listen(`${base}/round`, v => { round = Number(v) || 0; roundLbl.textContent = "Rodada " + round; });
   listen(`${base}/ping`, v => {
@@ -1657,30 +1487,17 @@ function tableScreen(tkey, tname, gm) {
     listen("npcs", v => { caches.npcs = v || {}; cacheMaster.npcs(v); drawSideSheets(); });
     listen("bestiary", v => { caches.bestiary = v || {}; cacheMaster.bestiary(v); drawBestiary(); refreshModal(); });
   } else {
-    startInbox(me.key);
-    inboxHook = () => { inboxBtn.textContent = `Abrir mensagens (${Object.keys(inboxData).length})`; refreshModal(); };
-    subs.push(() => { inboxHook = null; });
-    let lastParty = "";
-    const publishParty = v => {
-      if (!v) return;
-      const sm = { name: v.name || me.name, hp: Number(v.hpCurrent) || 0, hpt: Number(v.hpTotal) || 0,
-        san: (v.sanity === undefined || v.sanity === null || v.sanity === "") ? 100 : clampN(Number(v.sanity) || 0, 0, 100),
-        ess: Number(v.essenceCurrent) || 0, esst: Number(v.essenceTotal) || 0, thumb: okImg(v.portraitThumb) ? v.portraitThumb : "" };
-      const j = JSON.stringify(sm); if (j === lastParty) return; lastParty = j;
-      set(ref(db, `${base}/party/${me.key}`), sm).catch(() => {});
-    };
-    listen("sheets/" + me.key, v => { caches.sheets = v ? { [me.key]: v } : {}; if (v) store.set("sheet_" + me.key, v); publishParty(v); drawSideSheets(); });
+    listen("sheets/" + me.key, v => { caches.sheets = v ? { [me.key]: v } : {}; if (v) store.set("sheet_" + me.key, v); drawSideSheets(); });
     const id = "p_" + me.key;
     remove(ref(db, `${base}/kicks/${me.key}`)).catch(() => {}).then(() => {
       listen(`${base}/kicks/${me.key}`, v => { if (v && !closing) { closing = true; toast("Você foi removido da mesa pelo mestre."); playerMenu(me.name); } });
     });
     const onlineRef = ref(db, `${base}/online/${me.key}`);
-    const statusRef = ref(db, `${base}/status/${me.key}`), partyRef = ref(db, `${base}/party/${me.key}`);
+    const statusRef = ref(db, `${base}/status/${me.key}`);
     const goOnline = () => {
       if (closing) return;
       set(onlineRef, me.name).catch(() => {}); onDisconnect(onlineRef).remove().catch(() => {});
-      onDisconnect(statusRef).remove().catch(() => {}); onDisconnect(partyRef).remove().catch(() => {});
-      lastParty = ""; publishParty(caches.sheets[me.key]);
+      onDisconnect(statusRef).remove().catch(() => {});
     };
     // ausente: app em segundo plano ou sem toque por 2 minutos
     let lastAct = Date.now(), awayNow = null;
