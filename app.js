@@ -120,6 +120,7 @@ const avatar = (thumb, name, size = 26) => (typeof thumb === "string" && thumb.s
 /* ============ Fragmentos de alma por criatura ============ */
 // Regra do livro: criatura do mesmo ranque do núcleo dá 1 fragmento por núcleo (a classe define o nº de núcleos);
 // cada ranque acima dobra o valor; ranques abaixo não dão nada.
+const BAR_PER_FRAGMENT = 3;
 const CR_RANKS = ["Dormant", "Awakened", "Fallen", "Corrupted", "Great", "Cursed", "Unholy"];
 const HUMAN_RANKS = ["Dormant", "Awakened", "Ascended", "Transcendent", "Supreme", "Sacred", "Divine"];
 const CR_CLASSES = ["Beast", "Monster", "Demon", "Devil", "Tyrant", "Terror", "Titan"];
@@ -152,6 +153,7 @@ const SCHEMA = [
     { k: "sanity", l: "Sanidade (0 a 100)", t: "sanity" },
     { k: "essenceTotal", l: "Essência máxima", t: "number", hideView: true },
     { k: "essenceCurrent", l: "Essência atual", t: "hp", tot: "essenceTotal" },
+    { k: "armorClass", l: "Classe de armadura (CA)", t: "number" },
     { k: "motivation", l: "Motivação" }, { k: "socialClass", l: "Classe social" },
     { k: "personality", l: "Personalidade", t: "area", wide: true },
     { k: "lore", l: "Lore", t: "area", wide: true, rows: 8 }
@@ -185,7 +187,7 @@ const SCHEMA = [
 
 function emptySheet(kind) {
   return { kind, playerName: "", name: "", gender: "", age: "", height: "", weight: "", eyes: "", skin: "", hair: "",
-    hpTotal: "", hpCurrent: "", sanity: 100, essenceTotal: "", essenceCurrent: "", personality: "", lore: "", motivation: "", socialClass: "",
+    hpTotal: "", hpCurrent: "", sanity: 100, essenceTotal: "", essenceCurrent: "", armorClass: "", personality: "", lore: "", motivation: "", socialClass: "",
     attrs: {}, skills: {}, equipment: "", proficiencies: "",
     aspect: { trueName: "", rank: "", class: "", soul: 0, main: { name: "", desc: "" }, aspectRank: "",
       abilities: [], innate: { name: "", desc: "" }, legacy: [], flaw: { name: "", desc: "" } },
@@ -472,7 +474,7 @@ function fragmentsScreen() {
   const drawTable = () => {
     const head = h("tr", {}, h("th", {}, "Ranque da criatura"), CR_CLASSES.map((c, i) => h("th", {}, `${c}`, h("div", { class: "muted" }, `${i + 1} núcleo${i ? "s" : ""}`))));
     const rows = CR_RANKS.map((r, ri) => h("tr", {}, h("th", {}, r, h("div", { class: "muted" }, "= " + HUMAN_RANKS[ri])),
-      CR_CLASSES.map((c, ci) => { const v = fragmentsFor(ri, ci, core); return h("td", { class: v ? "" : "zero" }, v ? v.toLocaleString("pt-BR") : "—"); })));
+      CR_CLASSES.map((c, ci) => { const v = fragmentsFor(ri, ci, core); return h("td", { class: v ? "" : "zero" }, v ? [v.toLocaleString("pt-BR"), h("div", { class: "muted barn" }, `+${(v * BAR_PER_FRAGMENT).toLocaleString("pt-BR")} na barra`)] : "—"); })));
     tableBox.replaceChildren(h("table", { class: "ftab" }, h("thead", {}, head), h("tbody", {}, rows)));
   };
   let best = {};
@@ -481,11 +483,12 @@ function fragmentsScreen() {
     listBox.replaceChildren(...(keys.length ? keys.map(k => {
       const c = best[k], t = (c.rank || "") + " " + (c.class || ""), ri = findIdx(t, RANK_ALIAS), ci = findIdx(t, CLASS_ALIAS), v = fragmentsFor(ri, ci, core);
       return h("div", { class: "vrow" }, h("div", { class: "k" }, c.name || k), h("div", { class: "v" },
-        ri < 0 || ci < 0 ? h("span", { class: "muted" }, "Defina ranque e classe na ficha da criatura") : (v ? `${v.toLocaleString("pt-BR")} fragmentos` : "0 (ranque abaixo do núcleo)"),
+        ri < 0 || ci < 0 ? h("span", { class: "muted" }, "Defina ranque e classe na ficha da criatura") : (v ? `${v.toLocaleString("pt-BR")} fragmentos (+${(v * BAR_PER_FRAGMENT).toLocaleString("pt-BR")} na barra)` : "0 (ranque abaixo do núcleo)"),
         h("span", { class: "muted" }, ri < 0 || ci < 0 ? "" : `  · ${CR_RANKS[ri]} ${CR_CLASSES[ci]}`)));
     }) : [h("div", { class: "muted" }, "Nenhuma criatura no bestiário ainda.")]));
   };
   screen(header(), h("div", { class: "page" }, h("h2", {}, "Fragmentos de alma"),
+    h("div", { class: "info" }, "Cada fragmento de alma carrega 3 fragmentos na barra de fragmentos da ficha (a barra vai de 0 a 1000)."),
     h("div", { class: "field" }, h("label", {}, "Ranque do núcleo de quem derrota a criatura"), sel), tableBox,
     h("p", { class: "muted" }, "Regra do livro: a classe define quantos núcleos a criatura tem (Beast 1 … Titan 7). Uma criatura do mesmo ranque do seu núcleo dá 1 fragmento por núcleo, e cada ranque acima dobra o valor. Criaturas de ranque menor não dão nada. Os valores de Cursed e Unholy seguem esse mesmo dobro (não aparecem nos trechos pesquisados)."),
     h("h3", { style: "margin:18px 0 8px;color:#ff8a93" }, "Criaturas do seu bestiário"), listBox,
@@ -616,7 +619,7 @@ function creatureView(d, path) {
     h("section", { class: "card" },
       okImg(d.image) && h("img", { class: "cimg", src: d.image, alt: d.name || "" }),
       row("Classe", d.class || "—"), row("Ranque", d.rank || "—"),
-      row("Fragmentos de alma", creatureFragments(d) ? `${creatureFragments(d).toLocaleString("pt-BR")} (para um núcleo Dormant)` : "—"),
+      row("Fragmentos de alma", creatureFragments(d) ? `${creatureFragments(d).toLocaleString("pt-BR")} (+${(creatureFragments(d) * BAR_PER_FRAGMENT).toLocaleString("pt-BR")} na barra da ficha, para um núcleo Dormant)` : "—"),
       row("Descrição", h("div", { class: "pre" }, d.desc || "—")),
       row("HP", h("div", {}, b.el, path && adjuster(delta => {
         let n = c + delta; n = t ? clampN(n, 0, t) : Math.max(0, n);
@@ -905,7 +908,7 @@ function tableScreen(tkey, tname, gm) {
   const sideSheets = h("div", { class: "btns" }), sideOnline = h("div", { class: "btns" });
   const showBtn = h("button", { type: "button", class: "btn small hidden", style: "margin-top:8px", onclick: () => lastShowData && openShow(lastShowData) }, "🖼 Rever imagem do mestre");
   const bsearch = h("input", { type: "text", placeholder: "Pesquisar criatura…", oninput: () => drawBestiary() });
-  const bres = h("div", { class: "btns", style: "margin-top:8px" });
+  const bres = h("div", { class: "btns bscroll", style: "margin-top:8px" });
   const panel = h("div", { class: "card hidden" });
   const condBox = h("div", { class: "field" });
   const durIn = h("input", { type: "number", min: "1", placeholder: "Sem limite", style: "max-width:120px" });
@@ -1118,11 +1121,10 @@ function tableScreen(tkey, tname, gm) {
 
   /* ---------- tokens ---------- */
   const canMove = t => gm || t.id === "p_" + me.key;
-  const visible = t => t.kind !== "player" || online[t.id.slice(2)];
   function renderTokens() {
     const seen = {};
     for (const [id, t] of Object.entries(tokens)) {
-      if (!t || !visible({ ...t, id })) continue;
+      if (!t) continue;
       t.id = id; seen[id] = 1;
       let el = tokEls[id];
       if (!el) {
@@ -1140,6 +1142,7 @@ function tableScreen(tkey, tname, gm) {
       el.children[1].textContent = t.name || "";
       renderDots(el.children[2], t.conds);
       el.classList.toggle("canmove", canMove(t)); el.classList.toggle("sel", selected === id);
+      el.style.opacity = t.kind === "player" && !online[id.slice(2)] ? "0.5" : "";
     }
     for (const id of Object.keys(tokEls)) if (!seen[id]) { tokEls[id].remove(); delete tokEls[id]; if (selected === id) select(null); }
     if (gm && selected && tokens[selected]) {
@@ -1215,6 +1218,7 @@ function tableScreen(tkey, tname, gm) {
       h("div", { class: "field" }, h("label", {}, "Tamanho"), size),
       condBox,
       t.bkey && h("button", { class: "btn small", style: "margin-bottom:8px", onclick: () => showCreature(t.bkey) }, "Ficha da criatura"),
+      t.nkey && h("button", { class: "btn small", style: "margin-bottom:8px", onclick: () => showSheet("npc", t.nkey) }, "Ficha do NPC"),
       t.kind === "custom" && h("button", { class: "btn small danger", onclick: () => { remove(ref(db, `${base}/tokens/${id}`)); select(null); } }, "Excluir token"));
     lastCondJ = JSON.stringify([t.conds || {}, t.dur || {}]); drawConds();
   }
@@ -1267,15 +1271,20 @@ function tableScreen(tkey, tname, gm) {
   function showSheet(kind, key) {
     const live = () => {
       const d = (kind === "npc" ? caches.npcs : caches.sheets)[key];
-      return d ? sheetView(d, (kind === "npc" ? "npcs/" : "sheets/") + key, false, true) : h("div", {}, "Ficha não encontrada.");
+      if (!d) return h("div", {}, "Ficha não encontrada.");
+      const view = sheetView(d, (kind === "npc" ? "npcs/" : "sheets/") + key, false, true);
+      return kind === "npc" ? h("div", {}, h("button", { type: "button", class: "btn small primary", style: "margin-bottom:10px", onclick: () => addNpc(key, d) }, "+ Criar token deste NPC no mapa"), view) : view;
     };
     const d = (kind === "npc" ? caches.npcs : caches.sheets)[key];
     openModal(d ? d.name : key, live(), live);
   }
   function drawSideSheets() {
     if (gm) {
-      const mk = (title, data, kind) => [h("h3", {}, title), ...Object.keys(data).sort().map(k =>
-        h("button", { class: "btn small withav", onclick: () => showSheet(kind, k) }, avatar(data[k].portraitThumb, data[k].name, 22), data[k].name || k))];
+      const mk = (title, data, kind) => [h("h3", {}, title), ...Object.keys(data).sort().map(k => {
+        const open = h("button", { class: "btn small withav", style: kind === "npc" ? "flex:1;text-align:left" : "", onclick: () => showSheet(kind, k) },
+          avatar(data[k].portraitThumb, data[k].name, 22), data[k].name || k);
+        return kind === "npc" ? h("div", { class: "row" }, open, h("button", { class: "btn small", title: "Criar token deste NPC no mapa", onclick: () => addNpc(k, data[k]) }, "+ Token")) : open;
+      })];
       sideSheets.replaceChildren(...mk("Jogadores", caches.sheets, "player"), ...mk("NPCs", caches.npcs, "npc"));
     } else {
       const d = caches.sheets[me.key];
@@ -1303,16 +1312,24 @@ function tableScreen(tkey, tname, gm) {
   /* ---------- bestiário na mesa (mestre) ---------- */
   function drawBestiary() {
     const q = normTxt(bsearch.value).trim();
-    const ms = Object.entries(caches.bestiary).filter(([k, c]) => q && normTxt((c && c.name) || k).includes(q)).slice(0, 8);
+    const ms = Object.entries(caches.bestiary).filter(([k, c]) => !q || normTxt((c && c.name) || k).includes(q))
+      .sort((a, b) => String((a[1] && a[1].name) || a[0]).localeCompare(String((b[1] && b[1].name) || b[0])));
     bres.replaceChildren(...(ms.length ? ms.map(([k, c]) => h("button", { type: "button", class: "btn small", onclick: () => addCreature(k, c) },
       "+ " + (c.name || k) + (c.rank ? " · " + c.rank : "")))
-      : [h("div", { class: "muted" }, q ? "Nenhuma criatura encontrada." : "Digite o nome para pesquisar.")]));
+      : [h("div", { class: "muted" }, q ? "Nenhuma criatura encontrada." : "O bestiário está vazio.")]));
   }
   function addCreature(key, c) {
     const n = Object.values(tokens).filter(t => t && t.bkey === key).length;
     const k = Object.keys(tokens).length;
     const nm = String(c.name || key), id = "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
     set(ref(db, `${base}/tokens/${id}`), { kind: "custom", ...rollPirate(), bkey: key, name: n ? `${nm.slice(0, 16)} ${n + 1}` : nm.slice(0, 20), color: "#b71c1c", size: 5,
+      x: 0.12 + (k % 8) * 0.1, y: Math.min(0.9, 0.15 + Math.floor(k / 8) * 0.14) })
+      .then(() => toast(`${nm} adicionado ao mapa.`, true)).catch(err);
+  }
+  function addNpc(key, n) {
+    const c = Object.values(tokens).filter(t => t && t.nkey === key).length, k = Object.keys(tokens).length;
+    const nm = String(n.name || key), id = "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
+    set(ref(db, `${base}/tokens/${id}`), { kind: "custom", ...rollPirate(), nkey: key, name: c ? `${nm.slice(0, 16)} ${c + 1}` : nm.slice(0, 20), color: "#6a1b9a", size: 5,
       x: 0.12 + (k % 8) * 0.1, y: Math.min(0.9, 0.15 + Math.floor(k / 8) * 0.14) })
       .then(() => toast(`${nm} adicionado ao mapa.`, true)).catch(err);
   }
