@@ -193,3 +193,10 @@ input[type=radio]{accent-color:var(--red2)}
 .bscroll{max-height:300px;overflow:auto}
 .info{border:1px solid var(--red);background:#2a0508;border-radius:8px;padding:10px;margin:10px 0}
 .barn{font-size:.8em}
+
+/* notas do mestre */
+.igrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;margin-bottom:14px}
+.ithumb{cursor:pointer;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:6px;display:flex;flex-direction:column;gap:6px;color:var(--text);text-align:left}
+.ithumb:hover{border-color:var(--red2)}
+.ithumb img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block}
+.ithumb span{font-size:.8em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

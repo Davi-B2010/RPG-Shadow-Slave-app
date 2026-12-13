@@ -535,10 +535,103 @@ function masterMenu() {
     menuBtn("4 · Editar fichas", () => sheetPicker("edit")),
     menuBtn("5 · Olhar fichas", () => sheetPicker("view")),
     menuBtn("6 · Bestiário", bestiaryMenu),
-    menuBtn("7 · Backup das fichas", backupScreen),
-    menuBtn("8 · Sair do modo Mestre", logout))));
+    menuBtn("7 · Notas do Mestre", masterNotesMenu),
+    menuBtn("8 · Backup das fichas", backupScreen),
+    menuBtn("9 · Sair do modo Mestre", logout))));
 }
 function logout() { stopAlerts(); sess.clear(); loginScreen(); }
+
+/* ============ Notas do Mestre (imagens e textos) ============ */
+function masterNotesMenu() {
+  screen(header(), h("div", { class: "page" }, h("h2", {}, "Notas do Mestre"),
+    h("p", { class: "muted" }, "Um espaço só seu para guardar imagens de referência e anotações de texto."),
+    h("div", { class: "menu" },
+      menuBtn("🖼 Adicionar imagens", masterImages),
+      menuBtn("📝 Adicionar notas de texto", masterTexts),
+      menuBtn("← Painel do Mestre", masterMenu))));
+}
+function masterImages() {
+  const grid = h("div", { class: "igrid" }), msg = h("div", { class: "muted", style: "margin-top:8px" });
+  const title = h("input", { type: "text", maxlength: "60", placeholder: "Título (opcional; sem título usa o nome do arquivo)" });
+  const file = h("input", { type: "file", accept: "image/*", multiple: true });
+  let items = {};
+  const draw = () => {
+    const ids = Object.keys(items).sort((a, b) => (Number(items[b].t) || 0) - (Number(items[a].t) || 0));
+    grid.replaceChildren(...(ids.length ? ids.map(id => h("button", { type: "button", class: "ithumb", onclick: () => viewMasterImage(id, items[id]) },
+      okImg(items[id].thumb) ? h("img", { src: items[id].thumb, alt: "" }) : null, h("span", {}, items[id].title || "Imagem"))) : [h("div", { class: "muted" }, "Nenhuma imagem guardada ainda.")]));
+  };
+  file.addEventListener("change", async () => {
+    const fs = [...file.files]; file.value = ""; if (!fs.length) return;
+    msg.textContent = `Enviando ${fs.length} imagem(ns)…`; let n = 0;
+    for (const f of fs) {
+      try {
+        const data = await fileToDataUrl(f, 1200, 400000), thumb = await fileToDataUrl(f, 240, 30000);
+        const id = "i" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
+        await set(ref(db, `masterNotes/imageData/${id}`), { data });
+        await set(ref(db, `masterNotes/images/${id}`), { title: (title.value.trim() || f.name.replace(/\.[^.]+$/, "")).slice(0, 60), thumb, t: Date.now() });
+        n++;
+      } catch (e) { msg.textContent = "Erro com " + f.name + ": " + (e && e.message ? e.message : e); }
+    }
+    if (n) { msg.textContent = `${n} imagem(ns) adicionada(s).`; title.value = ""; }
+  });
+  screen(header(), h("div", { class: "page" }, h("h2", {}, "Adicionar imagens"),
+    h("div", { class: "card" }, h("h3", {}, "Nova imagem"),
+      h("div", { class: "field" }, h("label", {}, "Título"), title),
+      h("div", { class: "field" }, h("label", {}, "Escolher imagem(ns) — pode selecionar várias"), file), msg),
+    h("h3", { style: "margin:16px 0 10px;color:#ff8a93" }, "Imagens guardadas"), grid,
+    h("div", { class: "actions" }, h("button", { class: "btn", onclick: masterNotesMenu }, "← Notas do Mestre"))));
+  listen("masterNotes/images", v => { items = v || {}; draw(); });
+}
+function viewMasterImage(id, it) {
+  const body = h("div", { class: "mbody" }, h("div", { class: "muted" }, "Carregando…"));
+  const close = () => ov.remove();
+  const ov = h("div", { class: "overlay show" }, h("div", { class: "modal" },
+    h("div", { class: "mhead" }, h("b", {}, it.title || "Imagem"), h("button", { class: "x", "aria-label": "Fechar", onclick: close }, "×")), body));
+  document.body.append(ov);
+  get(ref(db, `masterNotes/imageData/${id}`)).then(sn => {
+    const d = sn.val() && sn.val().data;
+    body.replaceChildren(okImg(d) ? h("img", { class: "showimg", src: d, alt: "" }) : h("div", { class: "muted" }, "Imagem não encontrada."),
+      h("div", { class: "actions", style: "margin-top:12px" }, h("button", { class: "btn small danger", onclick: async () => {
+        if (!confirm("Excluir esta imagem?")) return;
+        try { await update(ref(db), { [`masterNotes/images/${id}`]: null, [`masterNotes/imageData/${id}`]: null }); close(); } catch (e) { toast("Erro: " + e.message); }
+      } }, "Excluir imagem")));
+  }).catch(e => { body.replaceChildren(h("div", { class: "err" }, "Erro: " + e.message)); });
+}
+function masterTexts() {
+  const list = h("div", { class: "menu" });
+  let items = {};
+  const draw = () => {
+    const ids = Object.keys(items).sort((a, b) => (Number(items[b].t) || 0) - (Number(items[a].t) || 0));
+    list.replaceChildren(...(ids.length ? ids.map(id => h("button", { class: "btn", style: "text-align:left", onclick: () => noteEditor(id, items[id]) },
+      h("b", {}, items[id].title || "Sem título"), h("div", { class: "muted", style: "margin-top:4px;white-space:normal" }, String(items[id].text || "").slice(0, 90))))
+      : [h("div", { class: "muted" }, "Nenhuma nota guardada ainda.")]));
+  };
+  screen(header(), h("div", { class: "page" }, h("h2", {}, "Adicionar notas de texto"),
+    h("div", { class: "actions", style: "margin-bottom:14px" }, h("button", { class: "btn primary", onclick: () => noteEditor(null, null) }, "+ Nova nota de texto")),
+    list, h("div", { class: "actions" }, h("button", { class: "btn", onclick: masterNotesMenu }, "← Notas do Mestre"))));
+  listen("masterNotes/texts", v => { items = v || {}; draw(); });
+}
+function noteEditor(id, note) {
+  const title = h("input", { type: "text", maxlength: "80", value: (note && note.title) || "", placeholder: "Título da nota" });
+  const text = h("textarea", { rows: "14", placeholder: "Escreva a nota…" }, (note && note.text) || "");
+  const err = h("div", { class: "err" });
+  const nid = id || "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
+  const save = async () => {
+    if (!title.value.trim() && !text.value.trim()) { err.textContent = "Escreva um título ou um texto."; return; }
+    try {
+      await set(ref(db, `masterNotes/texts/${nid}`), { title: title.value.trim() || "Sem título", text: text.value, t: Date.now() });
+      toast("Nota salva.", true); masterTexts();
+    } catch (e) { err.textContent = "Erro ao salvar: " + e.message; }
+  };
+  screen(header(), h("div", { class: "page" }, h("h2", {}, id ? "Editar nota" : "Nova nota de texto"),
+    h("div", { class: "field" }, h("label", {}, "Título"), title), h("div", { class: "field" }, h("label", {}, "Texto"), text), err,
+    h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: save }, "Salvar nota"),
+      h("button", { class: "btn", onclick: masterTexts }, "Cancelar"),
+      id && h("button", { class: "btn danger", onclick: async () => {
+        if (!confirm("Excluir esta nota?")) return;
+        try { await remove(ref(db, `masterNotes/texts/${id}`)); toast("Nota excluída.", true); masterTexts(); } catch (e) { err.textContent = "Erro: " + e.message; }
+      } }, "Excluir nota"))));
+}
 
 function backupScreen() {
   const st = h("div", { class: "muted", style: "margin-top:12px" });
