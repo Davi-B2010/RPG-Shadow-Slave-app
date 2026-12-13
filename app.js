@@ -1513,7 +1513,52 @@ function tableScreen(tkey, tname, gm) {
       h("div", { class: "muted" }, "A imagem aparece na tela de todos os jogadores da mesa.")));
   }
 
-  /* ---------- notas do mestre ---------- */
+  /* ---------- notas do mestre dentro da mesa (imagens e textos guardados) ---------- */
+  async function masterNotesModal() {
+    let imgs = {}, texts = {}, tab = "images";
+    const body = h("div", {}, h("div", { class: "muted" }, "Carregando…"));
+    openModal("Notas do Mestre", body);
+    const byTime = o => Object.keys(o).sort((a, b) => (Number(o[b].t) || 0) - (Number(o[a].t) || 0));
+    const list = () => {
+      const tabs = h("div", { class: "actions", style: "margin-bottom:12px" },
+        h("button", { class: "btn small" + (tab === "images" ? " on" : ""), onclick: () => { tab = "images"; list(); } }, "🖼 Imagens"),
+        h("button", { class: "btn small" + (tab === "texts" ? " on" : ""), onclick: () => { tab = "texts"; list(); } }, "📝 Textos"));
+      if (tab === "images") {
+        const ids = byTime(imgs);
+        body.replaceChildren(tabs, ids.length ? h("div", { class: "igrid" }, ids.map(id => h("button", { type: "button", class: "ithumb", onclick: () => showImg(id, imgs[id]) },
+          okImg(imgs[id].thumb) ? h("img", { src: imgs[id].thumb, alt: "" }) : null, h("span", {}, imgs[id].title || "Imagem"))))
+          : h("div", { class: "muted" }, "Nenhuma imagem guardada. Adicione em Painel do Mestre > Notas do Mestre."));
+      } else {
+        const ids = byTime(texts);
+        body.replaceChildren(tabs, ids.length ? h("div", { class: "menu" }, ids.map(id => h("button", { class: "btn", style: "text-align:left", onclick: () => showText(texts[id]) },
+          h("b", {}, texts[id].title || "Sem título"), h("div", { class: "muted", style: "margin-top:4px;white-space:normal" }, String(texts[id].text || "").slice(0, 90)))))
+          : h("div", { class: "muted" }, "Nenhuma nota de texto guardada. Adicione em Painel do Mestre > Notas do Mestre."));
+      }
+    };
+    const showText = n => body.replaceChildren(h("div", { class: "actions", style: "margin-bottom:10px" }, h("button", { class: "btn small", onclick: list }, "← Voltar")),
+      h("h3", { style: "margin-bottom:10px" }, n.title || "Sem título"), h("div", { class: "pre" }, n.text || "—"));
+    const showImg = async (id, it) => {
+      body.replaceChildren(h("div", { class: "muted" }, "Carregando…"));
+      try {
+        const sn = await get(ref(db, `masterNotes/imageData/${id}`)), d = sn.val() && sn.val().data;
+        body.replaceChildren(h("div", { class: "actions", style: "margin-bottom:10px" }, h("button", { class: "btn small", onclick: list }, "← Voltar"),
+          okImg(d) && h("button", { class: "btn small primary", onclick: () => {
+            const payload = { id: Date.now().toString(36), title: it.title || "", data: d };
+            set(ref(db, `shows/${tkey}`), payload).then(() => {
+              if (lastShow !== payload.id) { lastShow = payload.id; openShow(payload); }
+              closeModal(); toast("Imagem mostrada para todos.", true);
+            }).catch(err);
+          } }, "📣 Mostrar para todos")),
+          h("b", {}, it.title || "Imagem"), okImg(d) ? h("img", { class: "showimg", src: d, alt: "", style: "margin-top:8px" }) : h("div", { class: "muted" }, "Imagem não encontrada."));
+      } catch (e) { body.replaceChildren(h("div", { class: "err" }, "Erro: " + e.message)); }
+    };
+    try {
+      const [a, b] = await Promise.all([get(ref(db, "masterNotes/images")), get(ref(db, "masterNotes/texts"))]);
+      imgs = a.val() || {}; texts = b.val() || {}; list();
+    } catch (e) { body.replaceChildren(h("div", { class: "err" }, "Erro: " + e.message)); }
+  }
+
+  /* ---------- notas da mesa (texto privado só desta mesa) ---------- */
   async function notesModal() {
     let timer = null, loaded = false;
     const ta = h("textarea", { rows: "14", placeholder: "Anotações privadas do mestre (só você vê)…", disabled: true });
@@ -1548,7 +1593,8 @@ function tableScreen(tkey, tname, gm) {
       h("button", { class: "btn small", onclick: mapsModal }, "Mapas"),
       h("button", { class: "btn small", onclick: gridModal }, "Grade"),
       h("button", { class: "btn small", onclick: showImageModal }, "Imagem p/ todos"),
-      h("button", { class: "btn small", onclick: notesModal }, "Notas")));
+      h("button", { class: "btn small", onclick: masterNotesModal }, "Notas do Mestre"),
+      h("button", { class: "btn small", onclick: notesModal }, "Notas da mesa")));
 
   /* ---------- montagem ---------- */
   screen(h("div", {}, tbar, h("div", { class: "tbl" },
