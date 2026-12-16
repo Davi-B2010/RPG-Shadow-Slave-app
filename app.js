@@ -150,6 +150,7 @@ const SCHEMA = [
     { k: "eyes", l: "Olhos" }, { k: "skin", l: "Pele" }, { k: "hair", l: "Cabelo" },
     { k: "hpTotal", l: "HP total", t: "number", hideView: true },
     { k: "hpCurrent", l: "HP atual", t: "hp" },
+    { k: "tempHp", l: "PV temporários", t: "number" },
     { k: "sanity", l: "Sanidade (0 a 100)", t: "sanity" },
     { k: "essenceTotal", l: "Essência máxima", t: "number", hideView: true },
     { k: "essenceCurrent", l: "Essência atual", t: "hp", tot: "essenceTotal" },
@@ -305,8 +306,12 @@ function sheetForm({ kind, initial, oldKey, title, submitLabel, onCancel }) {
   screen(header(), h("div", { class: "page" }, h("h2", {}, title), cards, err,
     h("div", { class: "actions" }, btn, h("button", { type: "button", class: "btn", onclick: onCancel || masterMenu }, "Cancelar"),
       oldKey && h("button", { type: "button", class: "btn danger", onclick: async () => {
-        if (!confirm(`Excluir a ficha de ${d.name || oldKey}? Isso não pode ser desfeito.`)) return;
-        try { await remove(ref(db, `${kind === "npc" ? "npcs" : "sheets"}/${oldKey}`)); toast("Ficha excluída.", true); masterMenu(); }
+        if (!confirm(`Excluir a ficha de ${d.name || oldKey}? Ela fica 30 dias na lixeira.`)) return;
+        try {
+          const pth = `${kind === "npc" ? "npcs" : "sheets"}/${oldKey}`, cur = (await get(ref(db, pth))).val();
+          if (cur) await toTrash(kind === "npc" ? "npc" : "sheet", oldKey, d.name || oldKey, cur);
+          await remove(ref(db, pth)); toast("Ficha enviada para a lixeira (30 dias).", true); masterMenu();
+        }
         catch (e) { err.textContent = "Erro ao excluir: " + e.message; }
       } }, "Excluir ficha"))));
 }
@@ -342,14 +347,16 @@ function printSheet(d) {
   window.addEventListener("afterprint", done);
   setTimeout(() => window.print(), 80);
 }
-function restSheet(d, path, kind) {
-  const long = kind === "long";
+async function restSheet(d, path, kind, R) {
+  R = R || await getRest();
+  const long = kind === "long", heal = Number(long ? R.longHp : R.shortHp) || 0, pct = (Number(long ? R.longSan : R.shortSan) || 0) / 100;
   const t = Number(d.hpTotal) || 0, c = Number(d.hpCurrent) || 0;
-  const s = (d.sanity === undefined || d.sanity === null || d.sanity === "") ? 100 : clampN(Number(d.sanity) || 0, 0, 100);
-  const hp = t ? Math.min(t, c + (long ? 70 : 50)) : c + (long ? 70 : 50);
-  const san = Math.min(100, Math.round(s + s * (long ? 0.7 : 0.5)));
-  update(ref(db, path), { hpCurrent: hp, sanity: san })
-    .then(() => toast(`Descanso ${long ? "longo" : "curto"}: vida ${c} → ${hp}, sanidade ${s} → ${san}`, true))
+  const s0 = (d.sanity === undefined || d.sanity === null || d.sanity === "") ? 100 : clampN(Number(d.sanity) || 0, 0, 100);
+  const hp = t ? Math.min(t, c + heal) : c + heal, san = Math.min(100, Math.round(s0 + s0 * pct));
+  const patch = { hpCurrent: hp, sanity: san };
+  if (hp > 0 && (Number(d.deathSuccess) || Number(d.deathFail))) { patch.deathSuccess = 0; patch.deathFail = 0; }
+  update(ref(db, path), patch)
+    .then(() => toast(`Descanso ${long ? "longo" : "curto"}: vida ${c} → ${hp}, sanidade ${s0} → ${san}`, true))
     .catch(e => toast("Erro: " + e.message));
 }
 function soulMilestone(path, d) {
@@ -361,8 +368,8 @@ function soulMilestone(path, d) {
 function sheetView(d, path, print, inTable) {
   const root = h("div", { class: "sheet" });
   const tools = !print && h("div", { class: "actions noprint", style: "margin:8px 0 0" },
-    path && h("button", { type: "button", class: "btn small", onclick: () => { if (confirm("Descanso curto: +50 de vida e +50% da sanidade atual. Continuar?")) restSheet(d, path, "short"); } }, "Descanso curto"),
-    path && h("button", { type: "button", class: "btn small", onclick: () => { if (confirm("Descanso longo: +70 de vida e +70% da sanidade atual. Continuar?")) restSheet(d, path, "long"); } }, "Descanso longo"),
+    path && h("button", { type: "button", class: "btn small", onclick: async () => { const R = await getRest(); if (confirm(`Descanso curto: +${R.shortHp} de vida e +${R.shortSan}% da sanidade atual. Continuar?`)) restSheet(d, path, "short", R); } }, "Descanso curto"),
+    path && h("button", { type: "button", class: "btn small", onclick: async () => { const R = await getRest(); if (confirm(`Descanso longo: +${R.longHp} de vida e +${R.longSan}% da sanidade atual. Continuar?`)) restSheet(d, path, "long", R); } }, "Descanso longo"),
     h("button", { type: "button", class: "btn small", onclick: () => printSheet(d) }, "Salvar em PDF"));
   root.append(h("div", { class: "shead sh" }, okImg(d.portrait) && h("img", { class: "portrait", src: d.portrait, alt: "" }),
     h("div", { class: "shinfo" }, h("h2", {}, d.name || "(sem nome)"),
@@ -384,10 +391,14 @@ function sheetView(d, path, print, inTable) {
         case "hp": { const tk = f.tot || "hpTotal", t = Number(d[tk]) || 0, c = Number(v) || 0;
           if (f.tot && !t && !c) { box.append(row(f.l, "—")); break; }
           const b = bar(); b.set(t ? c / t * 100 : 0, `${c} / ${t}`);
+          const isHp = f.k === "hpCurrent";
           box.append(row(f.l, h("div", {}, b.el, path && adjuster(delta => {
+            if (isHp) { update(ref(db, path), hpPatch(d, delta)).catch(e => toast("Erro: " + e.message)); return; }
             let n = c + delta; n = t ? clampN(n, 0, t) : Math.max(0, n);
             update(ref(db, path), { [f.k]: n }).catch(e => toast("Erro: " + e.message));
-          })))); break; }
+          }))));
+          if (isHp && ((c === 0 && t > 0) || Number(d.deathSuccess) || Number(d.deathFail))) box.append(row("Testes de morte", deathRow(d, path)));
+          break; }
         case "sanity": { const b = bar(), n = (v === undefined || v === null || v === "") ? 100 : clampN(Number(v) || 0, 0, 100);
           b.set(n, `${n} / 100`);
           box.append(row(f.l, h("div", {}, b.el, path && adjuster(delta => {
@@ -526,7 +537,7 @@ function renderAlerts() {
 
 /* ============ Mestre: menu, backup, bestiário, mesas salvas ============ */
 function masterMenu() {
-  me = { role: "master" }; sess.set(me); startAlerts(); refreshMasterCache();
+  me = { role: "master" }; sess.set(me); startAlerts(); refreshMasterCache(); purgeTrash();
   alertBox = h("div"); renderAlerts();
   screen(header(), h("div", { class: "page" }, h("h2", {}, "Painel do Mestre"), alertBox, h("div", { class: "menu" },
     menuBtn("1 · Criar ficha de Player", () => sheetForm({ kind: "player", title: "Nova ficha de Player", submitLabel: "Criar ficha" })),
@@ -536,10 +547,125 @@ function masterMenu() {
     menuBtn("5 · Olhar fichas", () => sheetPicker("view")),
     menuBtn("6 · Bestiário", bestiaryMenu),
     menuBtn("7 · Notas do Mestre", masterNotesMenu),
-    menuBtn("8 · Backup das fichas", backupScreen),
-    menuBtn("9 · Sair do modo Mestre", logout))));
+    menuBtn("8 · Configurar descansos", restSettingsScreen),
+    menuBtn("9 · Lixeira", trashScreen),
+    menuBtn("10 · Backup das fichas", backupScreen),
+    menuBtn("11 · Sair do modo Mestre", logout))));
 }
 function logout() { stopAlerts(); sess.clear(); loginScreen(); }
+
+/* ============ Cores de token, PV temporários, testes de morte, descansos e lixeira ============ */
+const TOKEN_PALETTE = ["#e53935", "#1e88e5", "#43a047", "#fdd835", "#8e24aa", "#fb8c00", "#00acc1", "#d81b60", "#ffffff", "#8d6e63",
+  "#00e676", "#5c6bc0", "#c0ca33", "#ff7043", "#26c6da", "#ab47bc", "#ffa000", "#00897b", "#ec407a", "#29b6f6", "#9ccc65", "#7e57c2", "#ef9a9a", "#6d4c41"];
+const rgbOf = hex => { const n = parseInt(hex.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
+const cdist = (a, b) => { const x = rgbOf(a), y = rgbOf(b); return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]); };
+function hslHex(hh, s, l) {
+  s /= 100; l /= 100;
+  const k = n => (n + hh / 30) % 12, a = s * Math.min(l, 1 - l), f = n => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  const to = x => Math.round(255 * x).toString(16).padStart(2, "0");
+  return "#" + to(f(0)) + to(f(8)) + to(f(4));
+}
+// Escolhe uma cor que se distinga de todas as já usadas (se a paleta acabar, gera novas pelo círculo de cores).
+function pickColor(used) {
+  const u = (used || []).filter(c => /^#[0-9a-f]{6}$/i.test(c || ""));
+  const far = (c, th) => u.every(x => cdist(c, x) >= th);
+  for (const th of [90, 60, 35]) {
+    for (const c of TOKEN_PALETTE) if (far(c, th)) return c;
+    for (let i = 0; i < 80; i++) { const c = hslHex((i * 137.508) % 360, 72, 52); if (far(c, th)) return c; }
+  }
+  return TOKEN_PALETTE[u.length % TOKEN_PALETTE.length];
+}
+
+// Dano gasta primeiro os PV temporários; ao voltar a ter vida, os testes de morte zeram.
+function hpPatch(d, delta) {
+  const max = Number(d.hpTotal) || 0, cur = Number(d.hpCurrent) || 0, temp = Number(d.tempHp) || 0;
+  let nc = cur, nt = temp;
+  if (delta < 0) { const lose = -delta, absorbed = Math.min(nt, lose); nt -= absorbed; nc = Math.max(0, cur - (lose - absorbed)); }
+  else nc = max ? Math.min(max, cur + delta) : cur + delta;
+  const p = { hpCurrent: nc, tempHp: nt };
+  if (nc > 0 && (Number(d.deathSuccess) || Number(d.deathFail))) { p.deathSuccess = 0; p.deathFail = 0; }
+  return p;
+}
+function deathRow(d, path) {
+  const sc = clampN(Number(d.deathSuccess) || 0, 0, 3), fl = clampN(Number(d.deathFail) || 0, 0, 3);
+  const boxes = (n, key, cls) => h("span", { class: "dts " + cls }, [0, 1, 2].map(i => h("button", { type: "button", class: "dt" + (i < n ? " on" : ""), disabled: !path,
+    title: key === "deathSuccess" ? "Sucesso" : "Falha",
+    onclick: () => update(ref(db, path), { [key]: i < n ? i : i + 1 }).catch(e => toast("Erro: " + e.message)) }, i < n ? "●" : "○")));
+  return h("div", {}, h("div", { class: "row", style: "flex-wrap:wrap;gap:12px" }, h("span", {}, "Sucessos ", boxes(sc, "deathSuccess", "ok")), h("span", {}, "Falhas ", boxes(fl, "deathFail", "bad")),
+    path && (sc || fl) ? h("button", { type: "button", class: "btn small noprint", onclick: () => update(ref(db, path), { deathSuccess: 0, deathFail: 0 }).catch(() => {}) }, "Zerar") : null),
+    fl >= 3 ? h("b", { style: "color:#ff6b75" }, "☠ Morto") : sc >= 3 ? h("b", { style: "color:#59c45f" }, "Estabilizado") : null);
+}
+
+const REST_DEFAULT = { shortHp: 50, shortSan: 50, longHp: 70, longSan: 70 };
+async function getRest() {
+  try { const s = await withTimeout(get(ref(db, "settings/rest")), 4000); return { ...REST_DEFAULT, ...(s.val() || {}) }; }
+  catch (e) { return { ...REST_DEFAULT }; }
+}
+async function restSettingsScreen() {
+  const R = await getRest();
+  const num = v => h("input", { type: "number", min: "0", step: "1", value: String(v) });
+  const f = { shortHp: num(R.shortHp), shortSan: num(R.shortSan), longHp: num(R.longHp), longSan: num(R.longSan) }, msg = h("div", { class: "muted", style: "margin-top:8px" });
+  const field = (label, el) => h("div", { class: "field" }, h("label", {}, label), el);
+  const read = () => Object.fromEntries(Object.entries(f).map(([k, el]) => [k, Math.max(0, Number(el.value) || 0)]));
+  screen(header(), h("div", { class: "page" }, h("h2", {}, "Configurar descansos"),
+    h("p", { class: "muted" }, "Defina quanto cada descanso recupera. A vida sobe um valor fixo; a sanidade sobe uma porcentagem do valor atual (limitada a 100)."),
+    h("div", { class: "card" }, h("h3", {}, "Descanso curto"), field("Vida recuperada", f.shortHp), field("Sanidade recuperada (% da sanidade atual)", f.shortSan)),
+    h("div", { class: "card" }, h("h3", {}, "Descanso longo"), field("Vida recuperada", f.longHp), field("Sanidade recuperada (% da sanidade atual)", f.longSan)),
+    h("div", { class: "actions" },
+      h("button", { class: "btn primary", onclick: () => set(ref(db, "settings/rest"), read()).then(() => { msg.textContent = "Descansos salvos."; }).catch(e => { msg.textContent = "Erro: " + e.message; }) }, "Salvar"),
+      h("button", { class: "btn", onclick: () => { Object.entries(REST_DEFAULT).forEach(([k, v]) => { f[k].value = String(v); }); msg.textContent = "Valores padrão carregados. Toque em Salvar para aplicar."; } }, "Voltar ao padrão"),
+      h("button", { class: "btn", onclick: masterMenu }, "← Painel do Mestre")), msg));
+}
+
+/* ----- lixeira (30 dias) ----- */
+const TRASH_DAYS = 30;
+const TRASH_LABEL = { sheet: "Ficha de jogador", npc: "Ficha de NPC", creature: "Criatura do bestiário", mtext: "Nota de texto", mimage: "Imagem das notas" };
+async function toTrash(kind, key, name, data) {
+  const id = "x" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
+  await set(ref(db, "trashData/" + id), { data });
+  await set(ref(db, "trash/" + id), { kind, key, name: String(name || key).slice(0, 80), t: Date.now() });
+}
+async function purgeTrash() {
+  if (!db || isOffline()) return;
+  try {
+    const v = (await withTimeout(get(ref(db, "trash")), 8000)).val() || {}, lim = Date.now() - TRASH_DAYS * 864e5, up = {};
+    Object.entries(v).forEach(([id, it]) => { if (!it || (Number(it.t) || 0) < lim) { up["trash/" + id] = null; up["trashData/" + id] = null; } });
+    if (Object.keys(up).length) await update(ref(db), up);
+  } catch (e) {}
+}
+const trashPath = (kind, key) => ({ sheet: `sheets/${key}`, npc: `npcs/${key}`, creature: `bestiary/${key}`, mtext: `masterNotes/texts/${key}`, mimage: `masterNotes/images/${key}` })[kind];
+async function restoreTrash(id, it) {
+  const data = ((await get(ref(db, "trashData/" + id))).val() || {}).data;
+  if (data == null) throw new Error("dados não encontrados");
+  const target = trashPath(it.kind, it.key), up = {};
+  if ((await get(ref(db, target))).exists() && !confirm(`Já existe um item com esse nome (“${it.name}”). Substituir pelo item da lixeira?`)) return false;
+  if (it.kind === "mimage") { up[`masterNotes/images/${it.key}`] = data.meta; up[`masterNotes/imageData/${it.key}`] = { data: data.full }; }
+  else up[target] = data;
+  up["trash/" + id] = null; up["trashData/" + id] = null;
+  await update(ref(db), up); return true;
+}
+function trashScreen() {
+  const box = h("div"), msg = h("div", { class: "err" });
+  let items = {};
+  const draw = () => {
+    const ids = Object.keys(items).sort((a, b) => (Number(items[b].t) || 0) - (Number(items[a].t) || 0));
+    box.replaceChildren(...(ids.length ? ids.map(id => {
+      const it = items[id], left = Math.max(0, Math.ceil(TRASH_DAYS - (Date.now() - (Number(it.t) || 0)) / 864e5));
+      return h("div", { class: "li" }, h("b", {}, it.name || it.key), h("div", { class: "muted" }, `${TRASH_LABEL[it.kind] || it.kind} · excluído em ${new Date(Number(it.t) || 0).toLocaleDateString("pt-BR")} · some em ${left} dia(s)`),
+        h("div", { class: "actions" },
+          h("button", { class: "btn small primary", onclick: async () => { msg.textContent = ""; try { if (await restoreTrash(id, it)) toast("Item restaurado.", true); } catch (e) { msg.textContent = "Erro ao restaurar: " + e.message; } } }, "Restaurar"),
+          h("button", { class: "btn small danger", onclick: async () => { if (confirm("Excluir de vez? Isso não pode ser desfeito.")) await update(ref(db), { ["trash/" + id]: null, ["trashData/" + id]: null }).catch(() => {}); } }, "Excluir de vez")));
+    }) : [h("div", { class: "muted" }, "A lixeira está vazia.")]));
+  };
+  screen(header(), h("div", { class: "page" }, h("h2", {}, "Lixeira"),
+    h("p", { class: "muted" }, `Fichas, criaturas, notas e imagens excluídas ficam aqui por ${TRASH_DAYS} dias e depois somem sozinhas.`), box, msg,
+    h("div", { class: "actions" },
+      h("button", { class: "btn danger", onclick: async () => { if (!Object.keys(items).length || !confirm("Esvaziar a lixeira? Isso não pode ser desfeito.")) return;
+        const up = {}; Object.keys(items).forEach(id => { up["trash/" + id] = null; up["trashData/" + id] = null; }); await update(ref(db), up).catch(() => {}); } }, "Esvaziar lixeira"),
+      h("button", { class: "btn", onclick: masterMenu }, "← Painel do Mestre"))));
+  purgeTrash();
+  listen("trash", v => { items = v || {}; draw(); });
+}
 
 /* ============ Notas do Mestre (imagens e textos) ============ */
 function masterNotesMenu() {
@@ -592,8 +718,8 @@ function viewMasterImage(id, it) {
     const d = sn.val() && sn.val().data;
     body.replaceChildren(okImg(d) ? h("img", { class: "showimg", src: d, alt: "" }) : h("div", { class: "muted" }, "Imagem não encontrada."),
       h("div", { class: "actions", style: "margin-top:12px" }, h("button", { class: "btn small danger", onclick: async () => {
-        if (!confirm("Excluir esta imagem?")) return;
-        try { await update(ref(db), { [`masterNotes/images/${id}`]: null, [`masterNotes/imageData/${id}`]: null }); close(); } catch (e) { toast("Erro: " + e.message); }
+        if (!confirm("Excluir esta imagem? Ela fica 30 dias na lixeira.")) return;
+        try { await toTrash("mimage", id, it.title || "Imagem", { meta: it, full: d }); await update(ref(db), { [`masterNotes/images/${id}`]: null, [`masterNotes/imageData/${id}`]: null }); close(); } catch (e) { toast("Erro: " + e.message); }
       } }, "Excluir imagem")));
   }).catch(e => { body.replaceChildren(h("div", { class: "err" }, "Erro: " + e.message)); });
 }
@@ -628,8 +754,8 @@ function noteEditor(id, note) {
     h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: save }, "Salvar nota"),
       h("button", { class: "btn", onclick: masterTexts }, "Cancelar"),
       id && h("button", { class: "btn danger", onclick: async () => {
-        if (!confirm("Excluir esta nota?")) return;
-        try { await remove(ref(db, `masterNotes/texts/${id}`)); toast("Nota excluída.", true); masterTexts(); } catch (e) { err.textContent = "Erro: " + e.message; }
+        if (!confirm("Excluir esta nota? Ela fica 30 dias na lixeira.")) return;
+        try { await toTrash("mtext", id, title.value.trim() || (note && note.title) || "Nota", { title: (note && note.title) || title.value.trim() || "Sem título", text: (note && note.text) || "", t: (note && note.t) || Date.now() }); await remove(ref(db, `masterNotes/texts/${id}`)); toast("Nota enviada para a lixeira (30 dias).", true); masterTexts(); } catch (e) { err.textContent = "Erro: " + e.message; }
       } }, "Excluir nota"))));
 }
 
@@ -638,12 +764,12 @@ function backupScreen() {
   const fileIn = h("input", { type: "file", accept: ".json,application/json", class: "hidden" });
   const download = async () => {
     try {
-      const [a, b, c] = await Promise.all(["sheets", "npcs", "bestiary"].map(p => get(ref(db, p))));
-      const data = { app: "shadow-slave-rpg", versao: 1, data: new Date().toISOString(), sheets: a.val() || {}, npcs: b.val() || {}, bestiary: c.val() || {} };
+      const [a, b, c, mn, se] = await Promise.all(["sheets", "npcs", "bestiary", "masterNotes", "settings"].map(p => get(ref(db, p))));
+      const data = { app: "shadow-slave-rpg", versao: 2, data: new Date().toISOString(), sheets: a.val() || {}, npcs: b.val() || {}, bestiary: c.val() || {}, masterNotes: mn.val() || {}, settings: se.val() || {} };
       const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: "application/json" }));
       const el = h("a", { href: url, download: `backup-shadow-slave-${new Date().toISOString().slice(0, 10)}.json` });
       document.body.append(el); el.click(); el.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
-      st.textContent = `Backup baixado: ${Object.keys(data.sheets).length} fichas de jogador, ${Object.keys(data.npcs).length} NPCs e ${Object.keys(data.bestiary).length} criaturas.`;
+      st.textContent = `Backup baixado: ${Object.keys(data.sheets).length} fichas de jogador, ${Object.keys(data.npcs).length} NPCs e ${Object.keys(data.bestiary).length} criaturas, mais as Notas do Mestre.`;
     } catch (e) { st.textContent = "Erro ao gerar o backup: " + e.message; }
   };
   fileIn.addEventListener("change", async () => {
@@ -653,13 +779,16 @@ function backupScreen() {
       if (!data || data.app !== "shadow-slave-rpg") throw new Error("arquivo de backup inválido.");
       const up = {};
       for (const sec of ["sheets", "npcs", "bestiary"]) for (const [k, v] of Object.entries(data[sec] || {})) if (/^[A-Za-z0-9_-]{1,80}$/.test(k)) up[`${sec}/${k}`] = v;
+      const mnb = data.masterNotes || {};
+      for (const grp of ["texts", "images", "imageData"]) for (const [k, v] of Object.entries(mnb[grp] || {})) if (/^[A-Za-z0-9_-]{1,80}$/.test(k)) up[`masterNotes/${grp}/${k}`] = v;
+      if (data.settings && data.settings.rest && typeof data.settings.rest === "object") up["settings/rest"] = data.settings.rest;
       if (!confirm(`Restaurar ${Object.keys(up).length} itens do backup? Fichas com o mesmo nome serão substituídas.`)) return;
       await update(ref(db), up);
       st.textContent = `Backup restaurado (${Object.keys(up).length} itens).`;
     } catch (e) { st.textContent = "Erro ao restaurar: " + e.message; }
   });
   screen(header(), h("div", { class: "page" }, h("h2", {}, "Backup das fichas"),
-    h("p", { class: "muted" }, "Baixe um arquivo com todas as fichas de jogadores, NPCs e o bestiário. Guarde-o em local seguro. Para voltar tudo, use “Restaurar backup”."),
+    h("p", { class: "muted" }, "Baixe um arquivo com todas as fichas de jogadores, NPCs, o bestiário e as Notas do Mestre (textos e imagens). Guarde-o em local seguro. Para voltar tudo, use “Restaurar backup”."),
     h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: download }, "Baixar backup"),
       h("button", { class: "btn", onclick: () => fileIn.click() }, "Restaurar backup"), fileIn,
       h("button", { class: "btn", onclick: masterMenu }, "← Painel do Mestre")), st));
@@ -699,8 +828,12 @@ function creatureForm(initial, oldKey) {
   screen(header(), h("div", { class: "page" }, h("h2", {}, oldKey ? "Editar criatura" : "Nova criatura do Pesadelo"), cards, err,
     h("div", { class: "actions" }, save, h("button", { type: "button", class: "btn", onclick: () => (oldKey ? bestiaryPicker("edit") : bestiaryMenu()) }, "Cancelar"),
       oldKey && h("button", { type: "button", class: "btn danger", onclick: async () => {
-        if (!confirm(`Excluir ${d.name} do bestiário? Isso não pode ser desfeito.`)) return;
-        try { await remove(ref(db, "bestiary/" + oldKey)); toast("Criatura excluída.", true); bestiaryMenu(); } catch (e) { err.textContent = "Erro: " + e.message; }
+        if (!confirm(`Excluir ${d.name} do bestiário? Ela fica 30 dias na lixeira.`)) return;
+        try {
+          const cur = (await get(ref(db, "bestiary/" + oldKey))).val();
+          if (cur) await toTrash("creature", oldKey, d.name || oldKey, cur);
+          await remove(ref(db, "bestiary/" + oldKey)); toast("Criatura enviada para a lixeira (30 dias).", true); bestiaryMenu();
+        } catch (e) { err.textContent = "Erro: " + e.message; }
       } }, "Excluir criatura"))));
 }
 function creatureView(d, path) {
@@ -983,6 +1116,7 @@ function tableScreen(tkey, tname, gm) {
   let tool = "move", drawColor = "#e53935", preview = null, ruler = null;
   let grid = null, draws = {}, round = 0, maps = {}, activeMap = null, mapUnsub = null, ro = null;
   let rulerT = null, lastShowData = null;
+  let multi = new Set(), selStart = null, selBox = null, lastCombatJ = "", lastSelSig = "", fullOn = false;
   let status = {}, paint = {}, brushPts = null, brushColor = "#ffd400", brushSize = 0.02, view = { z: 1, x: 0, y: 0 }, panStart = null;
   let lastShow = null, lastPing = null, pingInit = false, showEl = null, lastCondJ = "";
   const caches = { sheets: {}, npcs: {}, bestiary: {} };
@@ -1003,6 +1137,9 @@ function tableScreen(tkey, tname, gm) {
   const bsearch = h("input", { type: "text", placeholder: "Pesquisar criatura…", oninput: () => drawBestiary() });
   const bres = h("div", { class: "btns bscroll", style: "margin-top:8px" });
   const panel = h("div", { class: "card hidden" });
+  const selPanel = h("div", { class: "card hidden" });
+  const combatList = h("div"), amtIn = h("input", { type: "number", min: "1", value: "1", style: "max-width:80px" });
+  const fsBar = h("div", { class: "fsbar" });
   const condBox = h("div", { class: "field" });
   const durIn = h("input", { type: "number", min: "1", placeholder: "Sem limite", style: "max-width:120px" });
   const roundLbl = h("span", { class: "muted", style: "white-space:nowrap" }, "Rodada 0");
@@ -1090,6 +1227,7 @@ function tableScreen(tkey, tname, gm) {
   layer.addEventListener("pointerdown", e => {
     if (tool === "pan") { e.preventDefault(); startPan(e); return; }
     if (tool === "move") { if (gm && e.target === layer) select(null); if (view.z > 1 && e.target === layer) startPan(e); return; }
+    if (tool === "select") { if (!gm) return; e.preventDefault(); try { layer.setPointerCapture(e.pointerId); } catch (_) {} selStart = pt(e); showSelBox(selStart, selStart); return; }
     if (!gm && tool !== "ruler") return;
     e.preventDefault(); try { layer.setPointerCapture(e.pointerId); } catch (_) {}
     const p = pt(e);
@@ -1099,6 +1237,7 @@ function tableScreen(tkey, tname, gm) {
   });
   layer.addEventListener("pointermove", e => {
     if (panStart) { view.x = panStart.vx + e.clientX - panStart.x; view.y = panStart.vy + e.clientY - panStart.y; applyView(); return; }
+    if (selStart) { showSelBox(selStart, pt(e)); return; }
     if (brushPts) {
       const p = pt(e), l = brushPts[brushPts.length - 1], W = stage.clientWidth, H = stage.clientHeight;
       if (Math.hypot((p.x - l[0]) * W, (p.y - l[1]) * H) > 4 && brushPts.length < 600) { brushPts.push([p.x, p.y]); drawFx(); }
@@ -1114,7 +1253,22 @@ function tableScreen(tkey, tname, gm) {
     }
     drawFx();
   }
+  const showSelBox = (a, b) => {
+    if (!selBox) { selBox = h("div", { class: "selbox" }); layer.append(selBox); }
+    selBox.style.display = "block";
+    selBox.style.left = Math.min(a.x, b.x) * 100 + "%"; selBox.style.top = Math.min(a.y, b.y) * 100 + "%";
+    selBox.style.width = Math.abs(a.x - b.x) * 100 + "%"; selBox.style.height = Math.abs(a.y - b.y) * 100 + "%";
+  };
+  function finishSelect(e) {
+    const a = selStart, b = pt(e); selStart = null; if (selBox) selBox.style.display = "none";
+    const tiny = Math.hypot((b.x - a.x) * stage.clientWidth, (b.y - a.y) * stage.clientHeight) < 6;
+    const x1 = Math.min(a.x, b.x), x2 = Math.max(a.x, b.x), y1 = Math.min(a.y, b.y), y2 = Math.max(a.y, b.y);
+    multi.clear();
+    if (!tiny) Object.entries(tokens).forEach(([id, t]) => { if (!t) return; const x = Number(t.x) || 0.5, y = Number(t.y) || 0.5; if (x >= x1 && x <= x2 && y >= y1 && y <= y2) multi.add(id); });
+    renderTokens();
+  }
   const endDraw = e => {
+    if (selStart) { finishSelect(e); return; }
     if (panStart) { panStart = null; return; }
     if (brushPts) { finishBrush(); return; }
     if (!preview) return;
@@ -1235,36 +1389,54 @@ function tableScreen(tkey, tname, gm) {
       el.children[1].textContent = t.name || "";
       renderDots(el.children[2], t.conds);
       el.classList.toggle("canmove", canMove(t)); el.classList.toggle("sel", selected === id);
+      el.classList.toggle("msel", multi.has(id)); el.classList.toggle("grouped", !!t.grp);
       el.style.opacity = t.kind === "player" && !online[id.slice(2)] ? "0.5" : "";
     }
-    for (const id of Object.keys(tokEls)) if (!seen[id]) { tokEls[id].remove(); delete tokEls[id]; if (selected === id) select(null); }
+    for (const id of Object.keys(tokEls)) if (!seen[id]) { tokEls[id].remove(); delete tokEls[id]; multi.delete(id); if (selected === id) select(null); }
     if (gm && selected && tokens[selected]) {
       const j = JSON.stringify([tokens[selected].conds || {}, tokens[selected].dur || {}]);
       if (j !== lastCondJ) { lastCondJ = j; drawConds(); }
     }
+    if (gm) {
+      const sg = multi.size + "|" + [...multi].map(k => (tokens[k] && tokens[k].grp) || "").join(",");
+      if (sg !== lastSelSig) { lastSelSig = sg; drawSelPanel(); }
+      drawCombat();
+    }
   }
+  const moversFor = id => {
+    const set0 = new Set([id]);
+    if (multi.has(id)) multi.forEach(m => set0.add(m));
+    const grps = new Set([...set0].map(k => tokens[k] && tokens[k].grp).filter(Boolean));
+    if (grps.size) Object.entries(tokens).forEach(([k, t]) => { if (t && grps.has(t.grp)) set0.add(k); });
+    return [...set0].filter(k => tokens[k]);
+  };
+  const batchPos = ids => {
+    const up = {}; ids.forEach(m => { up[`${base}/tokens/${m}/x`] = tokens[m].x; up[`${base}/tokens/${m}/y`] = tokens[m].y; });
+    return update(ref(db), up).catch(() => {});
+  };
   function bindToken(el, id) {
-    let st = null, did = false;
+    let st = null, did = false, movers = [id], starts = {};
     el.addEventListener("pointerdown", e => {
       const t = tokens[id]; if (!t) return;
+      if (gm && e.shiftKey) { if (multi.has(id)) multi.delete(id); else multi.add(id); renderTokens(); return; }
       if (gm) select(id);
       if (!canMove(t)) return;
       e.preventDefault(); el.setPointerCapture(e.pointerId); drag = id; did = false; st = { x: Number(t.x) || 0.5, y: Number(t.y) || 0.5 };
+      movers = gm ? moversFor(id) : [id]; starts = {};
+      movers.forEach(m => { starts[m] = { x: Number(tokens[m].x) || 0.5, y: Number(tokens[m].y) || 0.5 }; });
     });
     el.addEventListener("pointermove", e => {
       if (drag !== id) return;
       const p = pt(e);
       if (!did) { if (Math.hypot((p.x - st.x) * stage.clientWidth, (p.y - st.y) * stage.clientHeight) < 4) return; did = true; }
-      el.style.left = p.x * 100 + "%"; el.style.top = p.y * 100 + "%";
-      Object.assign(tokens[id], p);
-      const now = Date.now(); if (now - lastW > 90) { lastW = now; update(ref(db, `${base}/tokens/${id}`), p).catch(() => {}); }
+      const dx = p.x - st.x, dy = p.y - st.y;
+      movers.forEach(m => {
+        const nx = clampN(starts[m].x + dx, 0, 1), ny = clampN(starts[m].y + dy, 0, 1); tokens[m].x = nx; tokens[m].y = ny;
+        const e2 = tokEls[m]; if (e2) { e2.style.left = nx * 100 + "%"; e2.style.top = ny * 100 + "%"; }
+      });
+      const now = Date.now(); if (now - lastW > 90) { lastW = now; batchPos(movers); }
     });
-    const end = e => {
-      if (drag !== id) return; drag = null;
-      if (!did) return;
-      const p = pt(e); Object.assign(tokens[id], p);
-      update(ref(db, `${base}/tokens/${id}`), p).catch(() => {});
-    };
+    const end = () => { if (drag !== id) return; drag = null; if (!did) return; batchPos(movers); };
     el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
   }
 
@@ -1312,17 +1484,18 @@ function tableScreen(tkey, tname, gm) {
       condBox,
       t.bkey && h("button", { class: "btn small", style: "margin-bottom:8px", onclick: () => showCreature(t.bkey) }, "Ficha da criatura"),
       t.nkey && h("button", { class: "btn small", style: "margin-bottom:8px", onclick: () => showSheet("npc", t.nkey) }, "Ficha do NPC"),
+      t.grp && h("button", { class: "btn small", style: "margin-bottom:8px", onclick: () => update(ref(db), { [`${base}/tokens/${id}/grp`]: null }).catch(err) }, "Sair do grupo"),
       t.kind === "custom" && h("button", { class: "btn small danger", onclick: () => { remove(ref(db, `${base}/tokens/${id}`)); select(null); } }, "Excluir token"));
     lastCondJ = JSON.stringify([t.conds || {}, t.dur || {}]); drawConds();
   }
   function newTokenModal() {
-    let color = "#e53935";
+    let color = pickColor(usedColors());
     const name = h("input", { type: "text", maxlength: "20", placeholder: "Nome do token" });
     const col = h("input", { type: "color", value: color, oninput: e => { color = e.target.value; } });
     const size = h("input", { type: "range", min: "2", max: "20", step: "0.5", value: "5" });
     const create = () => {
-      const id = "c_" + Date.now().toString(36);
-      set(ref(db, `${base}/tokens/${id}`), { kind: "custom", ...rollPirate(), name: name.value.trim() || "Token", color, size: Number(size.value), x: 0.5, y: 0.5 })
+      const id = "c_" + Date.now().toString(36), k = Object.keys(tokens).length;
+      set(ref(db, `${base}/tokens/${id}`), { kind: "custom", ...rollPirate(), name: name.value.trim() || "Token", color, size: Number(size.value), x: 0.12 + (k % 8) * 0.1, y: Math.min(0.9, 0.15 + Math.floor(k / 8) * 0.14) })
         .then(closeModal).catch(err);
     };
     openModal("Novo token", h("div", {},
@@ -1415,14 +1588,14 @@ function tableScreen(tkey, tname, gm) {
     const n = Object.values(tokens).filter(t => t && t.bkey === key).length;
     const k = Object.keys(tokens).length;
     const nm = String(c.name || key), id = "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
-    set(ref(db, `${base}/tokens/${id}`), { kind: "custom", ...rollPirate(), bkey: key, name: n ? `${nm.slice(0, 16)} ${n + 1}` : nm.slice(0, 20), color: "#b71c1c", size: 5,
+    set(ref(db, `${base}/tokens/${id}`), { kind: "custom", ...rollPirate(), bkey: key, name: n ? `${nm.slice(0, 16)} ${n + 1}` : nm.slice(0, 20), color: groupColor("bkey", key), size: 5, hp: Number(c.hpCurrent) || 0, hpt: Number(c.hpTotal) || 0,
       x: 0.12 + (k % 8) * 0.1, y: Math.min(0.9, 0.15 + Math.floor(k / 8) * 0.14) })
       .then(() => toast(`${nm} adicionado ao mapa.`, true)).catch(err);
   }
   function addNpc(key, n) {
     const c = Object.values(tokens).filter(t => t && t.nkey === key).length, k = Object.keys(tokens).length;
     const nm = String(n.name || key), id = "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
-    set(ref(db, `${base}/tokens/${id}`), { kind: "custom", ...rollPirate(), nkey: key, name: c ? `${nm.slice(0, 16)} ${c + 1}` : nm.slice(0, 20), color: "#6a1b9a", size: 5,
+    set(ref(db, `${base}/tokens/${id}`), { kind: "custom", ...rollPirate(), nkey: key, name: c ? `${nm.slice(0, 16)} ${c + 1}` : nm.slice(0, 20), color: groupColor("nkey", key), size: 5, hp: Number(n.hpCurrent) || 0, hpt: Number(n.hpTotal) || 0,
       x: 0.12 + (k % 8) * 0.1, y: Math.min(0.9, 0.15 + Math.floor(k / 8) * 0.14) })
       .then(() => toast(`${nm} adicionado ao mapa.`, true)).catch(err);
   }
@@ -1430,6 +1603,112 @@ function tableScreen(tkey, tname, gm) {
     const live = () => { const c = caches.bestiary[key]; return c ? creatureView(c, "bestiary/" + key) : h("div", {}, "Criatura não encontrada no bestiário."); };
     openModal((caches.bestiary[key] && caches.bestiary[key].name) || key, live(), live);
   }
+
+  /* ---------- seleção em grupo ---------- */
+  function drawSelPanel() {
+    selPanel.classList.toggle("hidden", !multi.size);
+    if (!multi.size) return;
+    const ids = [...multi].filter(k => tokens[k]), grouped = ids.some(k => tokens[k].grp);
+    selPanel.replaceChildren(h("h3", {}, `Seleção (${ids.length})`),
+      h("div", { class: "muted", style: "margin-bottom:8px" }, "Arraste um token selecionado para mover todos juntos. Shift + clique soma ou tira da seleção."),
+      h("div", { class: "chips" },
+        h("button", { type: "button", class: "btn small", onclick: groupSel }, "🔗 Agrupar"),
+        grouped && h("button", { type: "button", class: "btn small", onclick: ungroupSel }, "Desagrupar"),
+        h("button", { type: "button", class: "btn small danger", onclick: deleteSel }, "Excluir"),
+        h("button", { type: "button", class: "btn small", onclick: () => { multi.clear(); renderTokens(); } }, "Limpar seleção")));
+  }
+  function groupSel() {
+    const ids = [...multi].filter(k => tokens[k]);
+    if (ids.length < 2) { toast("Selecione 2 ou mais tokens para agrupar."); return; }
+    const g = "g" + Date.now().toString(36), up = {}; ids.forEach(k => { up[`${base}/tokens/${k}/grp`] = g; });
+    update(ref(db), up).then(() => toast("Tokens agrupados: movem juntos.", true)).catch(err);
+  }
+  function ungroupSel() { const up = {}; [...multi].forEach(k => { up[`${base}/tokens/${k}/grp`] = null; }); update(ref(db), up).catch(err); }
+  function deleteSel() {
+    const ids = [...multi].filter(k => tokens[k] && tokens[k].kind !== "player"), skipped = [...multi].filter(k => tokens[k]).length - ids.length;
+    if (!ids.length) { toast("Tokens de jogadores não são excluídos por aqui."); return; }
+    if (!confirm(`Excluir ${ids.length} token(s)?` + (skipped ? ` (${skipped} token(s) de jogadores serão mantidos.)` : ""))) return;
+    const up = {}; ids.forEach(k => { up[`${base}/tokens/${k}`] = null; multi.delete(k); });
+    update(ref(db), up).catch(err);
+  }
+
+  /* ---------- painel de combate (mestre) ---------- */
+  const mbar = (pct, txt) => h("div", { class: "mb hp" }, h("div", { class: "f", style: `width:${clampN(pct, 0, 100)}%` }), h("span", {}, txt));
+  const hpOf = (id, t) => {
+    if (t.kind === "player") {
+      const sh = caches.sheets[id.slice(2)];
+      return { cur: Number(sh && sh.hpCurrent) || 0, max: Number(sh && sh.hpTotal) || 0, temp: Number(sh && sh.tempHp) || 0, sheet: sh || null, death: sh ? [Number(sh.deathSuccess) || 0, Number(sh.deathFail) || 0] : [0, 0] };
+    }
+    return { cur: Number(t.hp) || 0, max: Number(t.hpt) || 0, temp: 0, sheet: null, death: [0, 0] };
+  };
+  function drawCombat() {
+    if (!gm) return;
+    const rows = Object.entries(tokens).filter(([, t]) => t).map(([id, t]) => ({ id, t, ...hpOf(id, t) }))
+      .sort((a, b) => ((b.t.kind === "player") - (a.t.kind === "player")) || String(a.t.name).localeCompare(String(b.t.name)));
+    const sig = JSON.stringify(rows.map(r => [r.id, r.t.name, r.t.color, r.cur, r.max, r.temp, r.t.conds || {}, r.death]));
+    if (sig === lastCombatJ) return; lastCombatJ = sig;
+    combatList.replaceChildren(...(rows.length ? rows.map(combatRow) : [h("div", { class: "muted" }, "Nenhum token na mesa.")]));
+  }
+  function combatRow(r) {
+    const act = CONDS.filter(c => (r.t.conds || {})[c.id]), col = HEX.test(r.t.color || "") ? r.t.color : "#888888";
+    return h("div", { class: "cm" },
+      h("div", { class: "row" }, h("span", { class: "cdot2", style: `background:${col}` }), h("b", { style: "flex:1" }, r.t.name || "?"), r.max ? null : h("span", { class: "tagaway" }, "vida a definir")),
+      mbar(r.max ? r.cur / r.max * 100 : 0, `${r.cur}/${r.max}` + (r.temp ? ` (+${r.temp} temp.)` : "")),
+      r.t.kind === "player" && r.max && r.cur === 0 ? h("div", { class: "muted" }, `☠ Testes de morte: ✓ ${r.death[0]}/3 · ✗ ${r.death[1]}/3`) : null,
+      act.length ? h("div", { class: "chips", style: "margin-top:4px" }, act.map(c => h("span", { class: "cdotl", title: c.n }, swatch(condColor(c, r.t.conds[c.id])), c.n))) : null,
+      h("div", { class: "row", style: "margin-top:6px;gap:6px" },
+        h("button", { type: "button", class: "btn small", onclick: () => combatApply(r, -1) }, "− Dano"),
+        h("button", { type: "button", class: "btn small", onclick: () => combatApply(r, 1) }, "+ Cura"),
+        h("button", { type: "button", class: "btn small", title: "Definir vida atual e máxima", onclick: () => combatEdit(r) }, "✎")));
+  }
+  function combatApply(r, sign) {
+    const n = Math.abs(Number(amtIn.value)) || 1;
+    if (r.t.kind === "player") { if (!r.sheet) { toast("Esse jogador não tem ficha."); return; } update(ref(db, `sheets/${r.id.slice(2)}`), hpPatch(r.sheet, sign * n)).catch(err); return; }
+    if (!r.max) { toast("Defina a vida máxima primeiro (botão ✎)."); return; }
+    update(ref(db, `${base}/tokens/${r.id}`), { hp: clampN(r.cur + sign * n, 0, r.max) }).catch(err);
+  }
+  function combatEdit(r) {
+    const cur = h("input", { type: "number", min: "0", value: String(r.cur) }), max = h("input", { type: "number", min: "0", value: String(r.max) });
+    const temp = r.t.kind === "player" ? h("input", { type: "number", min: "0", value: String(r.temp) }) : null;
+    const save = () => {
+      const m = Math.max(0, Number(max.value) || 0); let c = Math.max(0, Number(cur.value) || 0); if (m) c = Math.min(c, m);
+      const p = r.t.kind === "player"
+        ? update(ref(db, `sheets/${r.id.slice(2)}`), { hpCurrent: c, hpTotal: m, tempHp: temp ? Math.max(0, Number(temp.value) || 0) : 0 })
+        : update(ref(db, `${base}/tokens/${r.id}`), { hp: c, hpt: m });
+      p.then(closeModal).catch(err);
+    };
+    openModal("Vida de " + (r.t.name || "token"), h("div", {},
+      h("div", { class: "field" }, h("label", {}, "Vida atual"), cur), h("div", { class: "field" }, h("label", {}, "Vida máxima"), max),
+      temp && h("div", { class: "field" }, h("label", {}, "PV temporários"), temp),
+      h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: save }, "Salvar"))));
+  }
+
+  /* ---------- mapa em tela cheia ---------- */
+  function fitFull() {
+    if (!fullOn) { wrap.style.maxWidth = ""; return; }
+    const asp = (img.naturalWidth && !img.classList.contains("hidden")) ? img.naturalWidth / img.naturalHeight : 16 / 9;
+    wrap.style.maxWidth = Math.floor(Math.min(window.innerWidth, window.innerHeight * asp)) + "px";
+  }
+  function setFull(on) {
+    fullOn = on; root.classList.toggle("mapfull", on); fitFull();
+    if (on) { try { const p = root.requestFullscreen && root.requestFullscreen(); if (p && p.catch) p.catch(() => {}); } catch (e) {} }
+    else if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (e) {} }
+    setTimeout(() => { drawFx(); applyView(); }, 120);
+  }
+  const toggleFull = () => setFull(!fullOn);
+  const onFsChange = () => { if (fullOn && !document.fullscreenElement) setFull(false); };
+  window.addEventListener("resize", fitFull); document.addEventListener("fullscreenchange", onFsChange);
+  img.addEventListener("load", fitFull);
+  fsBar.append(h("button", { class: "btn small", onclick: toggleFull }, "✕ Sair da tela cheia"),
+    h("button", { class: "btn small", onclick: () => zoomBtn(1.4) }, "🔍+"), h("button", { class: "btn small", onclick: () => zoomBtn(1 / 1.4) }, "🔍−"),
+    h("button", { class: "btn small", onclick: () => { view = { z: 1, x: 0, y: 0 }; applyView(); } }, "⤢"),
+    h("button", { class: "btn small", onclick: () => setTool("move") }, "Mover"), h("button", { class: "btn small", onclick: () => setTool("pan") }, "✋"),
+    h("button", { class: "btn small", onclick: () => setTool("ruler") }, "Régua"));
+
+  /* ---------- cores dos tokens ---------- */
+  const usedColors = () => Object.values(tokens).map(t => t && t.color);
+  // criaturas/NPCs iguais usam a mesma cor; qualquer outro token recebe uma cor ainda não usada
+  const groupColor = (field, key) => { const same = Object.values(tokens).find(t => t && t[field] === key && HEX.test(t.color || "")); return same ? same.color : pickColor(usedColors()); };
 
   /* ---------- mapas (mestre) ---------- */
   function setMap(data) {
@@ -1579,7 +1858,8 @@ function tableScreen(tkey, tname, gm) {
       h("button", { class: "btn small", title: "Aproximar", onclick: () => zoomBtn(1.4) }, "🔍+"),
       h("button", { class: "btn small", title: "Afastar", onclick: () => zoomBtn(1 / 1.4) }, "🔍−"),
       h("button", { class: "btn small", title: "Tamanho normal", onclick: () => { view = { z: 1, x: 0, y: 0 }; applyView(); } }, "⤢"),
-      gm && [mkTool("ping", "Ping"), mkTool("line", "Linha"), mkTool("circle", "Círculo"), mkTool("cone", "Cone"),
+      h("button", { class: "btn small", title: "Mapa em tela cheia (esconde os painéis)", onclick: toggleFull }, "⛶ Tela cheia"),
+      gm && [mkTool("select", "▭ Seleção"), mkTool("ping", "Ping"), mkTool("line", "Linha"), mkTool("circle", "Círculo"), mkTool("cone", "Cone"),
         h("input", { type: "color", value: drawColor, title: "Cor do desenho", oninput: e => { drawColor = e.target.value; } }),
         h("button", { class: "btn small", onclick: () => { if (confirm("Apagar todos os desenhos?")) remove(ref(db, `${base}/draws`)).catch(err); } }, "Limpar desenhos")]),
     gm && h("div", { class: "tbar" }, mkTool("brush", "🖌 Pincel"),
@@ -1597,14 +1877,16 @@ function tableScreen(tkey, tname, gm) {
       h("button", { class: "btn small", onclick: notesModal }, "Notas da mesa")));
 
   /* ---------- montagem ---------- */
-  screen(h("div", {}, tbar, h("div", { class: "tbl" },
+  const root = h("div", { class: "tbroot" }, tbar, h("div", { class: "tbl" },
     h("div", {}, wrap),
-    h("aside", { class: "side" }, panel,
+    h("aside", { class: "side" }, panel, selPanel,
+      gm && h("div", { class: "card" }, h("h3", {}, "Combate"), h("div", { class: "row", style: "margin-bottom:8px" }, h("span", { class: "muted" }, "Valor do dano/cura"), amtIn), combatList),
       h("div", { class: "card" }, h("h3", {}, "Fichas"), sideSheets, showBtn),
       h("div", { class: "card" }, h("h3", {}, "Online"), sideOnline),
       gm && h("div", { class: "card" }, h("h3", {}, "Bestiário"), bsearch, bres),
-      h("div", { class: "card" }, h("h3", {}, "Condições"), condList())))));
-  subs.push(closeModal, closeShow, () => { if (ro) ro.disconnect(); });
+      h("div", { class: "card" }, h("h3", {}, "Condições"), condList()))), fsBar);
+  screen(root);
+  subs.push(closeModal, closeShow, () => { if (ro) ro.disconnect(); window.removeEventListener("resize", fitFull); document.removeEventListener("fullscreenchange", onFsChange); if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (e) {} } });
   setTool("move"); drawOnline(); if (gm) drawBestiary();
 
   /* ---------- tempo real ---------- */
@@ -1639,7 +1921,7 @@ function tableScreen(tkey, tname, gm) {
   });
   if (gm) {
     listen(`mapsMeta/${tkey}`, v => { maps = v || {}; refreshModal(); });
-    listen("sheets", v => { caches.sheets = v || {}; cacheMaster.sheets(v); drawSideSheets(); });
+    listen("sheets", v => { caches.sheets = v || {}; cacheMaster.sheets(v); drawSideSheets(); drawCombat(); });
     listen("npcs", v => { caches.npcs = v || {}; cacheMaster.npcs(v); drawSideSheets(); });
     listen("bestiary", v => { caches.bestiary = v || {}; cacheMaster.bestiary(v); drawBestiary(); refreshModal(); });
   } else {
@@ -1670,8 +1952,10 @@ function tableScreen(tkey, tname, gm) {
     const onVis = () => { if (!document.hidden) goOnline(); };
     document.addEventListener("visibilitychange", onVis);
     subs.push(() => document.removeEventListener("visibilitychange", onVis));
-    get(ref(db, `${base}/tokens/${id}`)).then(s => {
-      if (!s.exists()) set(ref(db, `${base}/tokens/${id}`), { kind: "player", ...rollPirate(), name: me.name, color: colorFor(me.key), size: 5,
+    get(ref(db, `${base}/tokens/${id}`)).then(async s => {
+      if (s.exists()) return;
+      let used = []; try { used = Object.values((await get(ref(db, `${base}/tokens`))).val() || {}).map(t => t && t.color); } catch (e) {}
+      set(ref(db, `${base}/tokens/${id}`), { kind: "player", ...rollPirate(), name: me.name, color: pickColor(used), size: 5,
         x: 0.1 + Math.random() * 0.8, y: 0.1 + Math.random() * 0.8 }).catch(() => {});
     }).catch(() => {});
   }
