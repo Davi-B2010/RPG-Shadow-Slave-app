@@ -798,7 +798,8 @@ const CREATURE_SCHEMA = [
   { title: "Criatura do Pesadelo", fields: [
     { k: "image", l: "Imagem", t: "image" }, { k: "name", l: "Nome" }, { k: "class", l: "Classe" }, { k: "rank", l: "Ranque" },
     { k: "desc", l: "Descrição", t: "area", rows: 6 },
-    { k: "hpTotal", l: "HP total", t: "number" }, { k: "hpCurrent", l: "HP atual", t: "hp" }] },
+    { k: "hpTotal", l: "HP total", t: "number" }, { k: "hpCurrent", l: "HP atual", t: "hp" },
+    { k: "armorClass", l: "Classe de armadura (CA)", t: "number" }] },
   { title: "Poderes", fields: [{ k: "powers", l: "Poderes", t: "list" }] }
 ];
 function bestiaryMenu() {
@@ -810,7 +811,7 @@ function bestiaryMenu() {
     menuBtn("← Painel do Mestre", masterMenu))));
 }
 function creatureForm(initial, oldKey) {
-  const d = initial ? clone(initial) : { image: "", name: "", class: "", rank: "", desc: "", hpTotal: "", hpCurrent: "", powers: [] };
+  const d = initial ? clone(initial) : { image: "", name: "", class: "", rank: "", desc: "", hpTotal: "", hpCurrent: "", armorClass: "", powers: [] };
   const hooks = [], err = h("div", { class: "err" });
   const cards = CREATURE_SCHEMA.map(sec => h("section", { class: "card" }, h("h3", {}, sec.title),
     sec.fields.map(f => h("div", { class: "field" }, h("label", {}, f.l), formField(f, d, hooks)))));
@@ -847,6 +848,7 @@ function creatureView(d, path) {
       row("Classe", d.class || "—"), row("Ranque", d.rank || "—"),
       row("Fragmentos de alma", creatureFragments(d) ? `${creatureFragments(d).toLocaleString("pt-BR")} (+${(creatureFragments(d) * BAR_PER_FRAGMENT).toLocaleString("pt-BR")} na barra da ficha, para um núcleo Dormant)` : "—"),
       row("Descrição", h("div", { class: "pre" }, d.desc || "—")),
+      row("Classe de armadura", d.armorClass === undefined || d.armorClass === null || d.armorClass === "" ? "—" : String(d.armorClass)),
       row("HP", h("div", {}, b.el, path && adjuster(delta => {
         let n = c + delta; n = t ? clampN(n, 0, t) : Math.max(0, n);
         update(ref(db, path), { hpCurrent: n }).catch(e => toast("Erro: " + e.message));
